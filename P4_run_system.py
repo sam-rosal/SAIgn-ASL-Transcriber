@@ -53,6 +53,12 @@ DEBOUNCE_CONSENSUS_COUNT = 5
 VOTE_CLEAR_NO_HAND_FRAMES = 5   # Flush stale vote history after ~0.17s without hands
 NO_HAND_RESET_FRAMES = 15       # Reset active sign HUD after ~0.5s with no hands visible
 
+# Emotion "confidence" (drives the Emotion text colour). Expressions come from geometric thresholds, not a model,
+# so confidence is derived from how far the measurement is past its threshold, relative to the threshold:
+# just past it -> 0% (red), EXPRESSION_FULL_MARGIN beyond it -> 100% (green).
+EXPRESSION_FULL_MARGIN = 0.5
+EXPRESSION_SMOOTHING = 0.3      # per-frame blend toward the new value (0..1); lower = steadier colours
+
 # ==============================================================================
 # HELPER FUNCTIONS: DATABASE, LABELS & SIGNAL PROCESSING
 # ==============================================================================
@@ -167,6 +173,31 @@ def prepare_live_sequence(raw_buffer, target_frames=SEQUENCE_LENGTH):
     return np.nan_to_num(resampled, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def margin_confidence(value, threshold):
+    """0..1 confidence for a metric that crossed its threshold (either direction): the relative distance past it."""
+    margin = abs(value - threshold) / max(abs(threshold), 0.01)
+    return float(min(1.0, margin / EXPRESSION_FULL_MARGIN))
+
+
+def smooth_expression_confidence(active, state, alpha=EXPRESSION_SMOOTHING):
+    """
+    Blends each active label's confidence with its previous value (kept in `state`, which is updated in place)
+    so the Emotion text colour doesn't flicker with landmark jitter. Labels no longer active are forgotten.
+    Entries without a confidence (e.g. Neutral) pass through unchanged.
+    """
+    smoothed, seen = [], set()
+    for label, conf in active:
+        if conf is not None:
+            previous = state.get(label, conf)
+            conf = alpha * conf + (1.0 - alpha) * previous
+            state[label] = conf
+        seen.add(label)
+        smoothed.append((label, conf))
+    for label in [k for k in state if k not in seen]:
+        del state[label]
+    return smoothed
+
+
 def detect_expressions(results, thresholds, image_size=None):
     """
     Geometric facial-expression detection from the 468-point face mesh.
@@ -184,6 +215,9 @@ def detect_expressions(results, thresholds, image_size=None):
       jawOpen                  : |lm14.y - lm13.y|   / S     inner-lip gap
       mouthPucker              : |lm291.x - lm61.x|  / S     mouth width                 (smaller = puckered)
       noseSneer*               : |lm197.y - lm0.y|   / S     nose bridge-to-upper-lip    (smaller = sneer)
+
+    Returns a list of (label, confidence) pairs, where confidence (0..1) is how far the metric is past its
+    threshold (see margin_confidence). The "Neutral" fallback has confidence None.
     """
     active_emotions = []
     if not results.face_landmarks or not thresholds:
@@ -212,30 +246,35 @@ def detect_expressions(results, thresholds, image_size=None):
     def hdist(a, b):
         return abs(px(a)[0] - px(b)[0]) / scale
 
-    def add(label):
-        if label not in active_emotions:
-            active_emotions.append(label)
+    def add(label, conf):
+        for i, (existing, existing_conf) in enumerate(active_emotions):
+            if existing == label:  # same label from two metrics: keep the stronger evidence
+                if conf is not None and (existing_conf is None or conf > existing_conf):
+                    active_emotions[i] = (label, conf)
+                return
+        active_emotions.append((label, conf))
 
     def pair_check(left_key, right_key, left_val, right_val, op, default_label):
-        hit = any(
-            key in thresholds and op(val, thresholds[key]['threshold'])
+        hits = [
+            margin_confidence(val, thresholds[key]['threshold'])
             for key, val in ((left_key, left_val), (right_key, right_val))
-        )
-        if hit:
+            if key in thresholds and op(val, thresholds[key]['threshold'])
+        ]
+        if hits:
             source = thresholds.get(left_key) or thresholds.get(right_key) or {}
-            add(source.get('display_name', default_label))
+            add(source.get('display_name', default_label), max(hits))
 
     # Brow furrow / squint (stricter 'browSquint' checked before 'browLowerer')
     if 'browLowerer' in thresholds or 'browSquint' in thresholds:
         brow_gap = vdist(70, 159)
         if 'browSquint' in thresholds and brow_gap < thresholds['browSquint']['threshold']:
-            add(thresholds['browSquint']['display_name'])
+            add(thresholds['browSquint']['display_name'], margin_confidence(brow_gap, thresholds['browSquint']['threshold']))
         elif 'browLowerer' in thresholds and brow_gap < thresholds['browLowerer']['threshold']:
-            add(thresholds['browLowerer']['display_name'])
+            add(thresholds['browLowerer']['display_name'], margin_confidence(brow_gap, thresholds['browLowerer']['threshold']))
 
     # Inner brow raise
     if 'browInnerUp' in thresholds and vdist(55, 6) > thresholds['browInnerUp']['threshold']:
-        add(thresholds['browInnerUp']['display_name'])
+        add(thresholds['browInnerUp']['display_name'], margin_confidence(vdist(55, 6), thresholds['browInnerUp']['threshold']))
 
     # Eye aperture (shared between eyeWide and eyeSquint)
     left_eye_open = vdist(159, 145)
@@ -254,11 +293,11 @@ def detect_expressions(results, thresholds, image_size=None):
 
     # Jaw drop / open mouth
     if 'jawOpen' in thresholds and vdist(14, 13) > thresholds['jawOpen']['threshold']:
-        add(thresholds['jawOpen']['display_name'])
+        add(thresholds['jawOpen']['display_name'], margin_confidence(vdist(14, 13), thresholds['jawOpen']['threshold']))
 
     # Mouth pucker / horizontal narrowing
     if 'mouthPucker' in thresholds and hdist(291, 61) < thresholds['mouthPucker']['threshold']:
-        add(thresholds['mouthPucker']['display_name'])
+        add(thresholds['mouthPucker']['display_name'], margin_confidence(hdist(291, 61), thresholds['mouthPucker']['threshold']))
 
     # Nose sneer
     if 'noseSneerLeft' in thresholds or 'noseSneerRight' in thresholds:
@@ -267,7 +306,7 @@ def detect_expressions(results, thresholds, image_size=None):
 
     # Neutral fallback
     if not active_emotions and 'faceNeutral' in thresholds:
-        add(thresholds['faceNeutral']['display_name'])
+        add(thresholds['faceNeutral']['display_name'], None)
 
     return active_emotions
 
@@ -297,6 +336,7 @@ def run_recognition_engine(model, trained_labels, gesture_cache, expression_thre
     display_confidence = 0.0
     no_hand_frames = 0
     consecutive_errors = 0
+    expression_state = {}   # smoothed per-label emotion confidence (see smooth_expression_confidence)
 
     try:
         ui = LiveScreen(window_name)
@@ -377,19 +417,25 @@ def run_recognition_engine(model, trained_labels, gesture_cache, expression_thre
                         ]
                         display_confidence = float(np.mean(matching_scores)) if matching_scores else frame_confidence
 
+                # Emotion card content: list of (label, confidence) pairs; confidence None = shown in white.
                 if not results.face_landmarks:
-                    expression_text = "Face not visible"
+                    expression_state.clear()
+                    expression = [("Face not visible", None)]
                 elif not expression_thresholds:
-                    expression_text = "Not configured"
+                    expression_state.clear()
+                    expression = [("Not configured", None)]
                 else:
                     active_expressions = detect_expressions(
                         results, expression_thresholds,
                         image_size=(frame.shape[1], frame.shape[0])
                     )
-                    expression_text = ", ".join(active_expressions[:2]) if active_expressions else "Neutral"
+                    # strongest evidence first (None, i.e. Neutral, sorts last), then show at most two labels
+                    active_expressions.sort(key=lambda item: 2.0 if item[1] is None else -item[1])
+                    expression = smooth_expression_confidence(active_expressions[:2], expression_state) \
+                        or [("Neutral", None)]
 
                 shown_confidence = None if current_gesture == WAITING_TEXT else display_confidence
-                cv2.imshow(window_name, ui.render(frame, results, current_gesture, shown_confidence, expression_text,
+                cv2.imshow(window_name, ui.render(frame, results, current_gesture, shown_confidence, expression,
                                                  hands_visible=hands_visible))
 
                 key = cv2.waitKey(10) & 0xFF
