@@ -10,6 +10,7 @@ P4_run_system.py imports show_main_menu / LiveScreen / is_window_closed and the 
 Edit the options below to change look and behaviour; the recognition logic lives in P4_run_system.py.
 """
 import os
+import sys
 import time
 import unicodedata
 from collections import deque
@@ -26,8 +27,15 @@ WAITING_TEXT = "Waiting for signs"
 MIRROR_VIEW = True              # show the camera like a mirror (the model still sees the unmirrored frame)
 START_FULLSCREEN = False        # open the live screen full screen (F toggles it either way)
 DRAW_POSE = False               # also draw the body-pose skeleton (the notebook UI shows hands only)
-TRANSCRIPT_MAX = 12             # confirmed signs kept in the on-screen transcript
-UNCERTAIN_TEXT = "Uncertain"     # label shown when the model is below a sign's min_score
+TRANSCRIPT_MAX = 40             # confirmed signs kept in memory for the on-screen sentence
+TRANSCRIPT_MAX_LINES = 2        # the sentence wraps onto up to this many lines; older words scroll off ("...")
+UNCERTAIN_TEXT = "Uncertain"     # label the engine uses when the model is below a sign's min_score (never shown)
+
+# --- Window sizing ---
+FIT_WINDOW_TO_SCREEN = True     # shrink the windows so they fit above the taskbar / below the menu bar
+MAX_WINDOW_SCALE = 1.0          # never open larger than the logical size (raise it to enlarge on big monitors)
+FALLBACK_CHROME_PX = (16, 60)   # (width, height) of window borders + title bar when it can't be measured
+FALLBACK_PANEL_PX = 80          # screen height assumed lost to taskbar/dock when the work area is unknown
 
 
 # Red -> orange -> yellow -> green, identical to the gradient in the Help popover (BGR).
@@ -55,13 +63,82 @@ def is_window_closed(window_name):
 
 
 # ==============================================================================
+# WINDOW SIZING (fit the usable screen so the taskbar never hides the bottom of the UI)
+# ==============================================================================
+def _usable_screen_area():
+    """
+    Returns (left, top, width, height, chrome_w, chrome_h) of the screen area a normal window may use
+    (i.e. EXCLUDING the Windows taskbar), plus the width/height that window borders and the title bar add
+    around the picture. Returns None if the screen can't be measured.
+    """
+    if sys.platform.startswith('win'):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            rect = wintypes.RECT()
+            SPI_GETWORKAREA = 0x0030
+            if user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+                frame_w = user32.GetSystemMetrics(32) + user32.GetSystemMetrics(92)   # SM_CXSIZEFRAME + SM_CXPADDEDBORDER
+                frame_h = user32.GetSystemMetrics(33) + user32.GetSystemMetrics(92)   # SM_CYSIZEFRAME + SM_CXPADDEDBORDER
+                caption = user32.GetSystemMetrics(4)                                  # SM_CYCAPTION
+                return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                        2 * frame_w + 2, caption + 2 * frame_h + 6)
+        except Exception:
+            pass
+    try:  # macOS / Linux (or Windows fallback): full screen size minus an assumed dock/panel
+        import tkinter
+        root = tkinter.Tk()
+        root.withdraw()
+        width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.destroy()
+        return (0, 0, width, max(200, height - FALLBACK_PANEL_PX), *FALLBACK_CHROME_PX)
+    except Exception:
+        return None
+
+
+def compute_window_geometry(base_w, base_h, area=None):
+    """
+    Pure maths for the fit: the largest window with the picture's aspect ratio whose picture + title bar
+    fits inside `area`. Returns (width, height, x, y) -- the picture size and the window's top-left corner
+    (centred horizontally, pinned to the top of the work area) -- or None to keep the default size.
+    """
+    if not FIT_WINDOW_TO_SCREEN or not area:
+        return None
+    left, top, area_w, area_h, chrome_w, chrome_h = area
+    avail_w, avail_h = area_w - chrome_w - 8, area_h - chrome_h - 8
+    if avail_w < 200 or avail_h < 150:
+        return None
+    scale = min(avail_w / base_w, avail_h / base_h, MAX_WINDOW_SCALE)
+    width, height = max(200, int(base_w * scale)), max(150, int(base_h * scale))
+    x = left + max(0, (area_w - (width + chrome_w)) // 2)
+    return width, height, x, top
+
+
+def place_window(window_name, base_w, base_h):
+    """Sizes the OpenCV window so it fits the usable screen (and centres it). Falls back to base size."""
+    geometry = None
+    try:
+        geometry = compute_window_geometry(base_w, base_h, _usable_screen_area())
+    except Exception:
+        pass
+    if geometry is None:
+        cv2.resizeWindow(window_name, base_w, base_h)
+        return
+    width, height, x, y = geometry
+    cv2.resizeWindow(window_name, width, height)
+    try:
+        cv2.moveWindow(window_name, x, y)
+    except cv2.error:
+        pass
+
+
+# ==============================================================================
 # UI THEME & DRAWING PRIMITIVES
 # (OpenCV port of the SAIgn notebook's browser UI: same layout, colours and copy)
 # ==============================================================================
 # All colours are BGR tuples. The hex value of the original CSS colour is noted.
 COLOR_YELLOW = (52, 203, 255)        # #ffcb34  brand yellow / borders
-COLOR_YELLOW_TEXT = (49, 204, 255)   # #ffcc31  translation text
-COLOR_GREEN_TEXT = (90, 248, 114)    # #72f85a  emotion text
 COLOR_LIVE = (54, 250, 67)           # #43fa36  LIVE dot
 COLOR_OFFLINE = (160, 145, 139)      # #8b91a0  OFFLINE dot
 COLOR_CARD_BG = (15, 10, 8)          # #080a0f  overlay cards
@@ -213,12 +290,6 @@ def _inside(rect, x, y):
 
 
 # --- small icons (the notebook used unicode glyphs, which Hershey fonts can't render) ---
-def _icon_translation(img, cx, cy, color):
-    draw_rounded_rect(img, (cx - 13, cy - 11), (cx + 13, cy + 11), 4, border=color, border_px=2)
-    for dy in (-5, 0, 5):
-        cv2.line(img, (cx - 7, cy + dy), (cx + 7, cy + dy), color, 2, cv2.LINE_AA)
-
-
 def _icon_emotion(img, cx, cy, color):
     cv2.circle(img, (cx, cy), 14, color, 2, cv2.LINE_AA)
     cv2.circle(img, (cx - 5, cy - 4), 2, color, -1, cv2.LINE_AA)
@@ -411,7 +482,7 @@ def show_main_menu(status_message=None, system_info=None):
             state['down'] = None
 
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
-    cv2.resizeWindow(window_name, MENU_W, MENU_H)
+    place_window(window_name, MENU_W, MENU_H)
     cv2.setMouseCallback(window_name, on_mouse)
 
     action, t0 = None, time.time()
@@ -437,11 +508,15 @@ def show_main_menu(status_message=None, system_info=None):
 # ==============================================================================
 class LiveScreen:
     """
-    Full-bleed live view: mirrored camera feed, hand skeleton, logo (top-right), Translation and
-    Emotion cards (bottom-left), Help button + confidence scale (bottom-right), Full screen / Menu
+    Full-bleed live view: mirrored camera feed, hand skeleton, logo (top-right), Transcript and Emotion
+    cards (centred along the bottom), Help button + confidence scale (bottom-right), Full screen / Menu
     buttons. Drawn on a fixed UI_W x UI_H canvas; OpenCV scales the window, so the layout scales too.
 
-    Controls: H = help, F = full screen, ESC = back to menu. Every button is also clickable.
+    Confidence is shown as text colour (red 0% -> orange -> yellow -> green 100%, the Help scale): every
+    transcribed word keeps the colour of the confidence it was recognised with, and each Emotion label is
+    coloured by how strongly its facial measurement passed its threshold.
+
+    Controls: H = help, F = full screen, C = clear transcript, ESC = back to menu. Buttons are clickable.
     """
 
     def __init__(self, window_name):
@@ -452,7 +527,7 @@ class LiveScreen:
         self._pending = set()
         self._back_requested = False   # 'Menu' click remembered until handle_key() reports it
         self._gradient_cache = None
-        self.transcript = deque(maxlen=TRANSCRIPT_MAX)
+        self.transcript = deque(maxlen=TRANSCRIPT_MAX)   # (word, confidence) pairs
         self._last_logged = None
         self._current_sign = None
         self._t0 = time.time()
@@ -460,7 +535,7 @@ class LiveScreen:
         self._vignette = self._build_vignette()
 
         cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
-        cv2.resizeWindow(window_name, UI_W, UI_H)
+        place_window(window_name, UI_W, UI_H)
         cv2.setMouseCallback(window_name, self._on_mouse)
         if START_FULLSCREEN:
             self._pending.add('fullscreen')
@@ -486,15 +561,24 @@ class LiveScreen:
         L['menu_btn'] = (right - menu_w, by1, right, by1 + bh)
         L['full_btn'] = (right - menu_w - 7 - full_w, by1, right - menu_w - 7, by1 + bh)
 
-        card_x, card_w, bottom = int(W * 0.025), int(W * 0.68), H - int(H * 0.04)
-        L['emotion_card'] = (card_x, bottom - 80, card_x + card_w, bottom)
-        L['translation_card'] = (card_x, bottom - 80 - 14 - 98, card_x + card_w, bottom - 80 - 14)
-        tr_top = L['translation_card'][1]
-        L['transcript_card'] = (card_x, tr_top - 14 - 64, card_x + card_w, tr_top - 14)
-
+        bottom = H - int(H * 0.04)
         help_right = W - int(W * 0.025)
         help_w = 25 + 30 + 12 + text_size("Help", 0.85, 2)[0] + 25
         L['help_btn'] = (help_right - help_w, bottom - 58, help_right, bottom)
+
+        # Cards are centred in the window; they're kept narrow enough that the (mirror-image) space the Help
+        # button takes on the right is also left free on the left, so the two never touch.
+        side_reserve = help_w + int(W * 0.025) + 18
+        card_w = min(int(W * 0.68), W - 2 * side_reserve)
+        card_x = (W - card_w) // 2
+        L['emotion_card'] = (card_x, bottom - 80, card_x + card_w, bottom)
+
+        # Transcript card: its bottom edge is fixed above the Emotion card; it grows upward as the sentence wraps.
+        L['transcript_bottom'] = L['emotion_card'][1] - 14
+        L['transcript_x'] = (card_x, card_x + card_w)
+        card_value_x = card_x + 24 + 46 + 20 + 4 + 20 + 154 + 20      # where card text starts (after icon + title)
+        L['card_value_x'] = card_value_x
+        L['card_text_w'] = card_x + card_w - 24 - card_value_x
 
         pw, pad = 360, 18
         bar_y = pad + 54
@@ -577,24 +661,29 @@ class LiveScreen:
         held = self._current_sign
         self._last_logged = held if held not in (None, WAITING_TEXT, UNCERTAIN_TEXT) else None
 
-    def log_sign(self, sign_text):
-        """Adds newly confirmed signs to the transcript. Hands leaving the frame re-arms repeats."""
+    def log_sign(self, sign_text, confidence=None):
+        """
+        Adds newly confirmed signs to the transcript, remembering the confidence each was recognised with
+        (it fixes the word's colour). Hands leaving the frame re-arms repeats.
+        """
         self._current_sign = sign_text
         if sign_text == WAITING_TEXT:
             self._last_logged = None
         elif sign_text != UNCERTAIN_TEXT and sign_text != self._last_logged:
-            self.transcript.append(sign_text)
+            self.transcript.append((sign_text, confidence))
             self._last_logged = sign_text
 
     # ---------- rendering ----------
-    def render(self, frame, results, sign_text, confidence, expression_text, live=True, hands_visible=True):
+    def render(self, frame, results, sign_text, confidence, expression, live=True, hands_visible=True):
         """
         frame: raw BGR camera frame (NOT mirrored; the model must keep seeing unmirrored landmarks).
         confidence: 0..1, or None while waiting for a sign.
+        expression: list of (label, confidence-or-None) pairs for the Emotion card (a plain string is
+                    also accepted and shown in white).
         Returns the finished UI_H x UI_W BGR canvas.
         """
         self._apply_pending()
-        self.log_sign(sign_text)
+        self.log_sign(sign_text, confidence)
 
         canvas, transform = self._cover_resize(frame)
         if MIRROR_VIEW:
@@ -604,7 +693,7 @@ class LiveScreen:
         self._apply_vignette(canvas)
         self._draw_title(canvas, live)
         self._draw_logo_and_buttons(canvas)
-        self._draw_info_cards(canvas, sign_text, confidence, expression_text)
+        self._draw_info_cards(canvas, expression)
         self._draw_help(canvas, confidence)
         if not hands_visible and sign_text == WAITING_TEXT:
             self._draw_hand_hint(canvas)
@@ -702,89 +791,115 @@ class LiveScreen:
                               fill=COLOR_WHITE, fill_alpha=0.16)
             put_text(canvas, hint, (chip_x1 + 5, (y1 + y2) // 2 + 4), 0.4, COLOR_WHITE, 1, FONT_SMALL)
 
-    def _draw_card(self, canvas, rect, icon, title, value, value_color, sub_text=None, sub_color=COLOR_MUTED):
+    def _draw_card_frame(self, canvas, rect, icon, title, rule_half=24, icon_dy=0):
+        """Shared glass-card chrome: translucent box, icon, yellow rule and title. Returns the vertical centre."""
         x1, y1, x2, y2 = rect
         cy = (y1 + y2) // 2
         draw_rounded_rect(canvas, (x1, y1), (x2, y2), 17, fill=COLOR_CARD_BG, fill_alpha=0.91,
                           border=COLOR_WHITE, border_px=2, border_alpha=0.35)
-        icon(canvas, x1 + 24 + 23, cy, COLOR_YELLOW)
+        icon(canvas, x1 + 24 + 23, cy + icon_dy, COLOR_YELLOW)
         rule_x = x1 + 24 + 46 + 20
-        cv2.rectangle(canvas, (rule_x, cy - 24), (rule_x + 3, cy + 24), COLOR_YELLOW, -1)
-
+        cv2.rectangle(canvas, (rule_x, cy - rule_half), (rule_x + 3, cy + rule_half), COLOR_YELLOW, -1)
         title_x = rule_x + 4 + 20
         _, title_h = text_size(title, 0.75, 1)
         put_text(canvas, title, (title_x, cy + title_h // 2), 0.75, COLOR_WHITE, 1)
+        return cy
 
-        value_x = title_x + 154 + 20
-        value_text, value_scale = fit_text(value, x2 - 24 - value_x, 1.0, 2)
-        _, value_h = text_size(value_text, value_scale, 2)
-        if sub_text:
-            put_text(canvas, value_text, (value_x, cy - 2), value_scale, value_color, 2)
-            put_text(canvas, sub_text, (value_x, cy + 26), 0.5, sub_color, 1, FONT_SMALL)
-        else:
-            put_text(canvas, value_text, (value_x, cy + value_h // 2), value_scale, value_color, 2)
-
-    def _draw_info_cards(self, canvas, sign_text, confidence, expression_text):
-        if confidence is None:
-            sub_text, sub_color = "Confidence: --", COLOR_MUTED
-        else:
-            sub_text, sub_color = f"Confidence: {confidence * 100:.1f}%", get_confidence_color(confidence)
-        sign_color = COLOR_ORANGE if sign_text == UNCERTAIN_TEXT else COLOR_YELLOW_TEXT
-
+    def _draw_info_cards(self, canvas, expression):
         self._draw_transcript_card(canvas)
-        rect = self.layout['translation_card']
-        self._draw_card(canvas, rect, _icon_translation, "Translation:", sign_text, sign_color, sub_text, sub_color)
-        if confidence is not None:
-            self._draw_confidence_meter(canvas, rect, confidence)
-        self._draw_card(canvas, self.layout['emotion_card'], _icon_emotion, "Emotion:",
-                        expression_text, COLOR_GREEN_TEXT)
+        self._draw_emotion_card(canvas, expression)
 
-    def _draw_confidence_meter(self, canvas, rect, confidence):
-        """Thin bar beside the confidence text, coloured from the same scale as the Help gradient."""
-        x1, y1, x2, y2 = rect
-        mx, mw, my = x1 + 288 + 175, 230, (y1 + y2) // 2 + 21
-        draw_rounded_rect(canvas, (mx, my), (mx + mw, my + 8), 4, fill=COLOR_WHITE, fill_alpha=0.16)
-        fill_w = max(8, int(mw * max(0.0, min(1.0, confidence))))
-        draw_rounded_rect(canvas, (mx, my), (mx + fill_w, my + 8), 4, fill=get_confidence_color(confidence))
+    # ---------- Emotion card ----------
+    @staticmethod
+    def _emotion_parts(expression):
+        """[(text, BGR colour)] for the Emotion card. Each label is coloured by its own confidence."""
+        if not expression:
+            return [("Neutral", COLOR_WHITE)]
+        if isinstance(expression, str):
+            return [(expression, COLOR_WHITE)]
+        parts = []
+        for label, conf in expression:
+            if parts:
+                parts.append((", ", COLOR_SUBTLE))
+            parts.append((label, COLOR_WHITE if conf is None else get_confidence_color(conf)))
+        return parts
+
+    def _draw_emotion_card(self, canvas, expression):
+        rect = self.layout['emotion_card']
+        cy = self._draw_card_frame(canvas, rect, _icon_emotion, "Emotion:")
+        parts = self._emotion_parts(expression)
+        x, max_w, thickness = self.layout['card_value_x'], self.layout['card_text_w'], 2
+
+        scale = 1.0
+        while sum(text_size(t, scale, thickness)[0] for t, _ in parts) > max_w and scale > 0.65:
+            scale -= 0.03
+        if sum(text_size(t, scale, thickness)[0] for t, _ in parts) > max_w:
+            text, color = parts[0]                                   # still too long: keep the first label, ellipsized
+            text, scale = fit_text(text, max_w, 1.0, thickness)
+            parts = [(text, color)]
+        base = cy + text_size("H", scale, thickness)[1] // 2
+        for text, color in parts:
+            x += put_text(canvas, text, (x, base), scale, color, thickness)
+
+    # ---------- Transcript card ----------
+    def _layout_transcript(self, avail, scale, thickness=2):
+        """
+        Word-wraps the (word, confidence) transcript into at most TRANSCRIPT_MAX_LINES lines of width `avail`.
+        Returns (lines, trimmed): each line is a list of (text, confidence, width); trimmed means older words
+        scrolled off the top (an ellipsis is drawn and room is kept for it on the first visible line).
+        """
+        space_w = text_size(" ", scale, thickness)[0]
+        lines, cur, cur_w = [], [], 0
+        for word, conf in self.transcript:
+            text = _ascii(word)
+            if text_size(text, scale, thickness)[0] > avail:           # a single over-long word: ellipsize it
+                text, _ = fit_text(text, avail, scale, thickness, min_ratio=1.0)
+            w = text_size(text, scale, thickness)[0]
+            need = w + (space_w if cur else 0)
+            if cur and cur_w + need > avail:
+                lines.append(cur)
+                cur, cur_w, need = [], 0, w
+            cur.append((text, conf, w))
+            cur_w += need
+        if cur:
+            lines.append(cur)
+
+        trimmed = len(lines) > TRANSCRIPT_MAX_LINES
+        lines = lines[-TRANSCRIPT_MAX_LINES:]
+        if trimmed:
+            ellipsis_w = text_size("...", scale, thickness)[0] + space_w
+            used = sum(w for _, _, w in lines[0]) + space_w * (len(lines[0]) - 1)
+            while len(lines[0]) > 1 and used + ellipsis_w > avail:
+                used -= lines[0].pop(0)[2] + space_w
+        return lines, trimmed
 
     def _draw_transcript_card(self, canvas):
-        x1, y1, x2, y2 = self.layout['transcript_card']
-        cy = (y1 + y2) // 2
-        draw_rounded_rect(canvas, (x1, y1), (x2, y2), 17, fill=COLOR_CARD_BG, fill_alpha=0.91,
-                          border=COLOR_WHITE, border_px=2, border_alpha=0.35)
-        _icon_transcript(canvas, x1 + 24 + 23, cy - 2, COLOR_YELLOW)
-        rule_x = x1 + 24 + 46 + 20
-        cv2.rectangle(canvas, (rule_x, cy - 18), (rule_x + 3, cy + 18), COLOR_YELLOW, -1)
-        title_x = rule_x + 4 + 20
-        _, title_h = text_size("Transcript:", 0.75, 1)
-        put_text(canvas, "Transcript:", (title_x, cy + title_h // 2), 0.75, COLOR_WHITE, 1)
+        L = self.layout
+        scale, thickness, line_h = 0.85, 2, 34
+        x1, x2 = L['transcript_x']
+        text_x, avail = L['card_value_x'], L['card_text_w']
 
-        text_x = title_x + 154 + 20
-        avail = x2 - 24 - text_x
-        words = list(self.transcript)
-        if not words:
+        lines, trimmed = self._layout_transcript(avail, scale, thickness)
+        n = max(1, len(lines))
+        card_h = 30 + line_h * n                                     # 64 px for one line, +34 per extra line
+        y2 = L['transcript_bottom']
+        rect = (x1, y2 - card_h, x2, y2)
+        self._draw_card_frame(canvas, rect, _icon_transcript, "Translation:",
+                              rule_half=min(18 + 12 * (n - 1), 40), icon_dy=-2)
+
+        if not lines:
+            cy = rect[1] + card_h // 2
             put_text(canvas, "Confirmed signs appear here", (text_x, cy + 7), 0.6, COLOR_SUBTLE, 1, FONT_SMALL)
             return
 
-        scale, sep = 0.85, "  /  "
-        sep_w = text_size(sep, scale, 1)[0]
-        reserve = text_size("...", scale, 1)[0] + 12          # room for the 'older words trimmed' ellipsis
-        shown, used = [], 0
-        for word in reversed(words):                           # keep the most recent words that fit
-            need = text_size(word, scale, 1)[0] + (sep_w if shown else 0)
-            if used + need > avail - reserve and shown:
-                break
-            shown.insert(0, word)
-            used += need
-        x, base = text_x, cy + 8
-        if len(shown) < len(words):
-            x += put_text(canvas, "...", (x, base), scale, COLOR_SUBTLE, 1) + 12
-        for i, word in enumerate(shown):
-            is_last = i == len(shown) - 1
-            x += put_text(canvas, word, (x, base), scale, COLOR_YELLOW_TEXT if is_last else COLOR_WHITE,
-                          2 if is_last else 1)
-            if not is_last:
-                x += put_text(canvas, sep, (x, base), scale, COLOR_SUBTLE, 1)
+        space_w = text_size(" ", scale, thickness)[0]
+        for i, line in enumerate(lines):
+            x, base = text_x, rect[1] + 15 + 25 + i * line_h
+            if trimmed and i == 0:
+                x += put_text(canvas, "...", (x, base), scale, COLOR_SUBTLE, thickness) + space_w
+            for text, conf, _ in line:
+                color = COLOR_WHITE if conf is None else get_confidence_color(conf)
+                x += put_text(canvas, text, (x, base), scale, color, thickness) + space_w
 
     def _draw_hand_hint(self, canvas):
         """Onboarding pill shown while nothing is being signed and no hands are visible."""
