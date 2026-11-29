@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import tempfile
@@ -11,12 +12,44 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(SCRIPT_DIR, 'saign_vision.db')
 DATASET_DIR = os.path.join(SCRIPT_DIR, 'media_dataset')
 FEATURES_DIR = os.path.join(SCRIPT_DIR, 'extracted_features')
+BOX_INDEX_PATH = os.path.join(DATASET_DIR, '.msasl_boxes.json')  # signer bounding boxes, written by P4_get_msasl.py
 
 TARGET_FRAMES = 30
-FEATURE_DIM = 225  # Pose (33*3=99) + Left Hand (21*3=63) + Right Hand (21*3=63)
-VELOCITY_THRESHOLD = 0.015
-MIN_ACTIVE_FRAMES = 10
 VALID_VIDEO_EXTS = ('.mp4', '.avi', '.mov', '.mkv')
+
+# ==============================================================================
+# FEATURE LAYOUT (version 2)
+# ==============================================================================
+# Bump FEATURE_VERSION whenever the per-frame layout or the sequence preprocessing changes. It is part of
+# every cached .npy file name, so features made by an older version are never reused by mistake.
+#
+# v1 stored raw image coordinates (0..1 across the frame) for all 33 pose points + both hands = 225 values.
+# The same sign then looked different depending on where the signer stood and how far from the camera they
+# were, which is the main reason validation accuracy was low. v2 is position-, size- and aspect-independent:
+#
+#   body  (22) : 11 upper-body pose points, x/y, relative to the shoulder midpoint, divided by shoulder width
+#                (nose, eyes, mouth corners, shoulders, elbows, wrists; legs/hips are usually off-screen noise)
+#   each hand (66, left then right):
+#       [0]     presence flag (1 = detected or gap-filled, 0 = missing -> the rest of the block is 0)
+#       [1:3]   wrist position in the body frame (same units as the body points)  -> WHERE the hand is
+#       [3:66]  21 points x/y/z relative to the wrist, divided by hand size        -> the HANDSHAPE
+FEATURE_VERSION = 2
+BODY_POINTS = (0, 2, 5, 9, 10, 11, 12, 13, 14, 15, 16)
+BODY_MIRROR_PAIRS = ((2, 5), (9, 10), (11, 12), (13, 14), (15, 16))   # pose ids swapped by a left/right mirror
+BODY_DIM = len(BODY_POINTS) * 2                                        # 22
+HAND_DIM = 1 + 2 + 21 * 3                                              # 66
+LEFT_HAND_OFFSET = BODY_DIM                                            # 22
+RIGHT_HAND_OFFSET = BODY_DIM + HAND_DIM                                # 88
+HAND_OFFSETS = (LEFT_HAND_OFFSET, RIGHT_HAND_OFFSET)
+FEATURE_DIM = BODY_DIM + 2 * HAND_DIM                                  # 154
+FEATURE_CLIP = 10.0          # caps values if a shoulder/hand size is badly under-estimated for one frame
+
+# --- Sequence preprocessing ---
+MAX_GAP_FILL_FRAMES = 6      # hand/body dropouts up to this long are interpolated instead of left as zeros
+MIN_ACTIVE_FRAMES = 10       # never trim a sequence below this many frames
+EDGE_PAD_FRAMES = 2          # frames kept either side of the hands-visible span when trimming
+BOX_MARGIN = 0.10            # extra space added around an MS-ASL signer box before cropping (fraction of box size)
+MIN_CROP_PX = 96             # boxes smaller than this (after margin) are ignored
 
 
 class HolisticSession:
@@ -77,33 +110,73 @@ class HolisticSession:
             raise
 
 
-def extract_frame_landmarks(results):
+def extract_frame_landmarks(results, image_size=None):
     """
-    Flattens ONE MediaPipe Holistic result into a single float32 vector of FEATURE_DIM (225) values:
-    pose (33*3) + left hand (21*3) + right hand (21*3). A body part that was not detected becomes zeros.
+    Turns ONE MediaPipe Holistic result into a float32 vector of FEATURE_DIM values (layout above).
 
-    Single source of truth for the per-frame feature layout: training-time extraction
-    (extract_video_landmarks, below) AND live inference (P4_run_system.py) both call this, so the two
-    can never encode a frame differently.
+    image_size = (width, height) of the image MediaPipe saw. MediaPipe's x and y are fractions of the width
+    and height respectively, so without it a 16:9 video and a 4:3 webcam would give differently squashed
+    shapes. Single source of truth for the per-frame layout: training-time extraction AND live inference
+    (P4_run_system.py) both call this.
     """
-    pose = np.array([[res.x, res.y, res.z] for res in results.pose_landmarks.landmark], dtype=np.float32).flatten() \
-        if results.pose_landmarks else np.zeros(33 * 3, dtype=np.float32)
+    aspect = (float(image_size[0]) / float(image_size[1])) if image_size and image_size[1] else 1.0
+    out = np.zeros(FEATURE_DIM, dtype=np.float32)
 
-    lh = np.array([[res.x, res.y, res.z] for res in results.left_hand_landmarks.landmark], dtype=np.float32).flatten() \
-        if results.left_hand_landmarks else np.zeros(21 * 3, dtype=np.float32)
+    center, scale = None, None
+    pose = getattr(results, 'pose_landmarks', None)
+    if pose is not None and len(pose.landmark) >= 33:
+        lm = pose.landmark
+        ls = np.array([lm[11].x * aspect, lm[11].y])
+        rs = np.array([lm[12].x * aspect, lm[12].y])
+        width = float(np.linalg.norm(ls - rs))
+        if np.isfinite(width) and width > 1e-4:
+            center, scale = (ls + rs) / 2.0, width
+            pts = np.array([[lm[i].x * aspect, lm[i].y] for i in BODY_POINTS], dtype=np.float64)
+            out[:BODY_DIM] = ((pts - center) / scale).ravel()
 
-    rh = np.array([[res.x, res.y, res.z] for res in results.right_hand_landmarks.landmark], dtype=np.float32).flatten() \
-        if results.right_hand_landmarks else np.zeros(21 * 3, dtype=np.float32)
+    for hand, offset in ((getattr(results, 'left_hand_landmarks', None), LEFT_HAND_OFFSET),
+                         (getattr(results, 'right_hand_landmarks', None), RIGHT_HAND_OFFSET)):
+        if hand is None or len(hand.landmark) != 21:
+            continue
+        pts = np.array([[p.x * aspect, p.y, p.z * aspect] for p in hand.landmark], dtype=np.float64)
+        wrist = pts[0]
+        size = float(np.linalg.norm(pts[9, :2] - wrist[:2]))      # wrist -> middle-finger knuckle
+        if not np.isfinite(size) or size < 1e-4:
+            continue
+        out[offset] = 1.0
+        if center is not None:
+            out[offset + 1:offset + 3] = (wrist[:2] - center) / scale
+        out[offset + 3:offset + HAND_DIM] = ((pts - wrist) / size).ravel()
 
-    return np.nan_to_num(np.concatenate([pose, lh, rh]), nan=0.0, posinf=0.0, neginf=0.0)
+    out = np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+    return np.clip(out, -FEATURE_CLIP, FEATURE_CLIP).astype(np.float32)
 
 
-def extract_video_landmarks(video_path, holistic_session):
+def _crop_rect(box, frame_w, frame_h):
+    """Pixel crop (x1, y1, x2, y2) for a normalised MS-ASL box [ymin, xmin, ymax, xmax], or None."""
+    if not box or len(box) != 4:
+        return None
+    try:
+        ymin, xmin, ymax, xmax = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return None
+    if not (0.0 <= xmin < xmax <= 1.0 and 0.0 <= ymin < ymax <= 1.0):
+        return None
+    mx, my = (xmax - xmin) * BOX_MARGIN, (ymax - ymin) * BOX_MARGIN
+    x1, x2 = int(max(0.0, xmin - mx) * frame_w), int(min(1.0, xmax + mx) * frame_w)
+    y1, y2 = int(max(0.0, ymin - my) * frame_h), int(min(1.0, ymax + my) * frame_h)
+    if x2 - x1 < MIN_CROP_PX or y2 - y1 < MIN_CROP_PX:
+        return None
+    if x2 - x1 >= frame_w * 0.98 and y2 - y1 >= frame_h * 0.98:
+        return None  # box covers the whole frame: cropping would change nothing
+    return x1, y1, x2, y2
+
+
+def extract_video_landmarks(video_path, holistic_session, box=None):
     """
-    Reads a video frame-by-frame, runs MediaPipe Holistic tracking, and converts
-    detected joint spatial coordinates into a structured NumPy matrix.
-
-    Output matrix shape: (total_frames, 225)
+    Reads a video frame-by-frame, runs MediaPipe Holistic and returns per-frame features, shape (frames, FEATURE_DIM).
+    box: optional MS-ASL signer box [ymin, xmin, ymax, xmax] (normalised). The frame is cropped to it first, so
+    MediaPipe tracks the signer (not someone else in the shot) and small hands get more pixels.
     """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -111,6 +184,7 @@ def extract_video_landmarks(video_path, holistic_session):
         return np.empty((0, FEATURE_DIM), dtype=np.float32)
 
     video_features = []
+    crop = None
     try:
         while cap.isOpened():
             ret, frame = cap.read()
@@ -118,12 +192,15 @@ def extract_video_landmarks(video_path, holistic_session):
                 break
             if frame.size == 0:
                 continue
+            if box is not None and crop is None:
+                crop = _crop_rect(box, frame.shape[1], frame.shape[0]) or False
+            if crop:
+                x1, y1, x2, y2 = crop
+                frame = frame[y1:y2, x1:x2]
 
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             results = holistic_session.process(rgb_frame)
-
-            frame_coordinates = extract_frame_landmarks(results)
-            video_features.append(frame_coordinates)
+            video_features.append(extract_frame_landmarks(results, image_size=(frame.shape[1], frame.shape[0])))
     except Exception as e:
         print(f"[WARN] MediaPipe processing error on '{video_path}': {e}. Skipping...")
         return np.empty((0, FEATURE_DIM), dtype=np.float32)
@@ -136,27 +213,68 @@ def extract_video_landmarks(video_path, holistic_session):
     return np.nan_to_num(np.array(video_features, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
 
 
-def apply_velocity_segmentation(features, threshold=VELOCITY_THRESHOLD, min_frames=MIN_ACTIVE_FRAMES):
-    if len(features) < 2:
+# ==============================================================================
+# SEQUENCE PREPROCESSING (shared by training and live inference)
+# ==============================================================================
+def _hand_present(seq, offset):
+    return seq[:, offset] > 0.5
+
+
+def _body_present(seq):
+    return np.any(np.abs(seq[:, :BODY_DIM]) > 0, axis=1)
+
+
+def _fill_gaps(seq, present, cols, max_gap):
+    """Linearly interpolates the columns `cols` across short runs of frames where `present` is False."""
+    idx = np.flatnonzero(present)
+    for a, b in zip(idx[:-1], idx[1:]):
+        gap = b - a - 1
+        if 0 < gap <= max_gap:
+            t = (np.arange(1, gap + 1) / (gap + 1))[:, None]
+            seq[a + 1:b, cols] = (1.0 - t) * seq[a, cols] + t * seq[b, cols]
+
+
+def fill_missing_landmarks(features, max_gap=MAX_GAP_FILL_FRAMES):
+    """
+    MediaPipe often loses a hand for a frame or two mid-sign (motion blur, overlap). Without this, those frames
+    read as 'hand vanished' (a jump to all-zeros and back), which looks like large fake motion. Short gaps are
+    interpolated; longer absences stay as zeros (= hand genuinely not in view).
+    """
+    seq = np.array(features, dtype=np.float32, copy=True)
+    if len(seq) < 3:
+        return seq
+    _fill_gaps(seq, _body_present(seq), slice(0, BODY_DIM), max_gap)
+    for offset in HAND_OFFSETS:
+        _fill_gaps(seq, _hand_present(seq, offset), slice(offset, offset + HAND_DIM), max_gap)
+    return seq
+
+
+def trim_to_hands(features, min_frames=MIN_ACTIVE_FRAMES, pad=EDGE_PAD_FRAMES):
+    """
+    Drops leading/trailing frames in which no hand is visible (before the signer raises their hands and after
+    they drop them). Everything in between is kept -- including holds, which carry the meaning of static signs
+    such as fingerspelled letters (v1's velocity filter removed those). Falls back to the full sequence if the
+    hands-visible span is shorter than min_frames.
+    """
+    if len(features) < min_frames:
         return features
-
-    frame_differences = features[1:] - features[:-1]
-    velocities = np.linalg.norm(frame_differences, axis=1)
-
-    active_mask = np.ones(len(features), dtype=bool)
-    active_mask[1:] = velocities >= threshold
-    filtered_features = features[active_mask]
-
-    if len(filtered_features) < min_frames:
+    hands = _hand_present(features, LEFT_HAND_OFFSET) | _hand_present(features, RIGHT_HAND_OFFSET)
+    idx = np.flatnonzero(hands)
+    if len(idx) == 0:
         return features
-    return filtered_features
+    start, end = max(0, idx[0] - pad), min(len(features), idx[-1] + 1 + pad)
+    if end - start < min_frames:
+        return features
+    return features[start:end]
 
 
 def resample_sequence(features, target_frames=TARGET_FRAMES):
     """
-    Resamples a keypoint sequence matrix of shape (T, 225) to exactly (target_frames, 225)
-    using 1D linear temporal interpolation across the time axis.
+    Resamples a (T, D) sequence to exactly (target_frames, D) with linear interpolation along time.
+    For the FEATURE_DIM layout, presence flags are kept binary: a hand counts as present in a resampled frame
+    when it was present in the nearest source frame (otherwise its whole block is zero).
     """
+    features = np.asarray(features)
     current_frames = len(features)
 
     if current_frames == 0:
@@ -167,14 +285,101 @@ def resample_sequence(features, target_frames=TARGET_FRAMES):
         return features.astype(np.float32)
 
     if current_frames < 2:
-        pad_amount = max(0, target_frames - current_frames)
-        return np.pad(features, ((0, pad_amount), (0, 0)), mode='edge')[:target_frames].astype(np.float32)
+        return np.repeat(features[:1], target_frames, axis=0).astype(np.float32)
 
     x_old = np.linspace(0, 1, num=current_frames)
     x_new = np.linspace(0, 1, num=target_frames)
+    out = interp1d(x_old, features, axis=0, kind='linear')(x_new).astype(np.float32)
 
-    interpolator = interp1d(x_old, features, axis=0, kind='linear')
-    return interpolator(x_new).astype(np.float32)
+    if features.shape[1] == FEATURE_DIM:
+        nearest = np.rint(x_new * (current_frames - 1)).astype(int)
+        for offset in HAND_OFFSETS:
+            present = features[nearest, offset] > 0.5
+            out[~present, offset:offset + HAND_DIM] = 0.0
+            out[present, offset] = 1.0
+        body_absent = ~_body_present(features)[nearest]
+        out[body_absent, :BODY_DIM] = 0.0
+    return out
+
+
+def preprocess_sequence(raw_features, target_frames=TARGET_FRAMES):
+    """
+    The ONE preprocessing pipeline from raw per-frame features to model input (target_frames, FEATURE_DIM):
+    fill short dropouts -> trim hands-free edges -> resample. Training extraction and P4_run_system.py's live
+    window both call this, so the model always sees identically prepared input.
+    """
+    seq = np.asarray(raw_features, dtype=np.float32)
+    if seq.ndim != 2 or len(seq) == 0:
+        return np.zeros((target_frames, FEATURE_DIM), dtype=np.float32)
+    seq = fill_missing_landmarks(seq)
+    seq = trim_to_hands(seq)
+    seq = resample_sequence(seq, target_frames=target_frames)
+    return np.nan_to_num(seq, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
+# ==============================================================================
+# GEOMETRIC TRANSFORMS (used by P4_train_model.py for data augmentation)
+# ==============================================================================
+_BODY_MIRROR_PERM = list(range(len(BODY_POINTS)))
+for _a, _b in BODY_MIRROR_PAIRS:
+    _ia, _ib = BODY_POINTS.index(_a), BODY_POINTS.index(_b)
+    _BODY_MIRROR_PERM[_ia], _BODY_MIRROR_PERM[_ib] = _ib, _ia
+
+
+def mirror_sequence(seq):
+    """
+    Left/right mirror image of a (T, FEATURE_DIM) sequence: what a left-handed signer's version of the same sign
+    looks like. Flips x, swaps left/right body points and swaps the two hand blocks.
+    """
+    seq = np.asarray(seq, dtype=np.float32)
+    out = seq.copy()
+    body = seq[:, :BODY_DIM].reshape(len(seq), len(BODY_POINTS), 2)[:, _BODY_MIRROR_PERM].copy()
+    body[..., 0] *= -1.0
+    out[:, :BODY_DIM] = body.reshape(len(seq), BODY_DIM)
+
+    def flip(block):
+        block = block.copy()
+        block[:, 1] *= -1.0          # wrist x in the body frame
+        block[:, 3::3] *= -1.0       # handshape x
+        return block
+
+    left = seq[:, LEFT_HAND_OFFSET:LEFT_HAND_OFFSET + HAND_DIM]
+    right = seq[:, RIGHT_HAND_OFFSET:RIGHT_HAND_OFFSET + HAND_DIM]
+    out[:, LEFT_HAND_OFFSET:LEFT_HAND_OFFSET + HAND_DIM] = flip(right)
+    out[:, RIGHT_HAND_OFFSET:RIGHT_HAND_OFFSET + HAND_DIM] = flip(left)
+    return out
+
+
+def _rotate_xy(xy, cos_a, sin_a):
+    x, y = xy[..., 0].copy(), xy[..., 1].copy()
+    xy[..., 0] = cos_a * x - sin_a * y
+    xy[..., 1] = sin_a * x + cos_a * y
+
+
+def transform_sequence(seq, scale=1.0, angle_deg=0.0):
+    """
+    Small camera changes: rotates everything (as if the camera were tilted) and scales body/wrist positions
+    (as if shoulder width were measured slightly differently). Missing parts stay exactly zero.
+    """
+    out = np.array(seq, dtype=np.float32, copy=True)
+    a = np.deg2rad(angle_deg)
+    cos_a, sin_a = float(np.cos(a)), float(np.sin(a))
+
+    body = out[:, :BODY_DIM].reshape(len(out), len(BODY_POINTS), 2)
+    _rotate_xy(body, cos_a, sin_a)
+    body *= scale
+    out[:, :BODY_DIM] = body.reshape(len(out), BODY_DIM)
+
+    for offset in HAND_OFFSETS:
+        wrist = out[:, offset + 1:offset + 3]
+        _rotate_xy(wrist, cos_a, sin_a)
+        out[:, offset + 1:offset + 3] = wrist * scale
+        shape = out[:, offset + 3:offset + HAND_DIM].reshape(len(out), 21, 3)
+        xy = shape[..., :2].copy()
+        _rotate_xy(xy, cos_a, sin_a)
+        shape[..., :2] = xy
+        out[:, offset + 3:offset + HAND_DIM] = shape.reshape(len(out), 63)
+    return out
 
 
 def ensure_tables_exist(cursor):
@@ -279,10 +484,31 @@ def build_feature_output_path(label_dir, video_file):
     """Prevents filename collisions in extracted_features/ across different sign directories."""
     stem = os.path.splitext(video_file)[0]
     if stem.lower().startswith(f"{label_dir.lower()}_"):
-        feature_filename = f"{stem}_landmarks.npy"
+        feature_filename = f"{stem}_features_v{FEATURE_VERSION}.npy"
     else:
-        feature_filename = f"{label_dir}_{stem}_landmarks.npy"
+        feature_filename = f"{label_dir}_{stem}_features_v{FEATURE_VERSION}.npy"
     return os.path.join(FEATURES_DIR, feature_filename)
+
+
+def load_box_index():
+    """'<sign folder>/<video file>' -> MS-ASL signer box, from the sidecar file P4_get_msasl.py maintains."""
+    if not os.path.exists(BOX_INDEX_PATH):
+        return {}
+    try:
+        with open(BOX_INDEX_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"[WARN] Could not read {BOX_INDEX_PATH} ({e}). Videos will be processed uncropped.")
+        return {}
+
+
+def count_old_feature_files():
+    """Feature files written by older FEATURE_VERSIONs (never read any more; safe to delete)."""
+    if not os.path.isdir(FEATURES_DIR):
+        return 0
+    current = f"_features_v{FEATURE_VERSION}.npy"
+    return sum(1 for f in os.listdir(FEATURES_DIR) if f.endswith('.npy') and not f.endswith(current))
 
 
 def is_valid_cached_npy(npy_path):
@@ -315,7 +541,7 @@ def save_npy_atomic(output_path, array):
 
 def register_and_process_dataset(verbose_skips=True):
     """
-    Extracts/caches 30x225 landmark features for every video in media_dataset/ and syncs the
+    Extracts/caches (TARGET_FRAMES x FEATURE_DIM) features for every video in media_dataset/ and syncs the
     training_dataset table. Already-extracted videos are only re-synced to the database.
 
     verbose_skips: print a line for every already-extracted / untagged video (set False when called
@@ -339,6 +565,18 @@ def register_and_process_dataset(verbose_skips=True):
         no_split_count = 0
         unextracted_count = 0
         failed_count = 0
+        extracted_count = 0
+
+        box_index = load_box_index()
+        if box_index:
+            print(f"[INFO] Signer bounding boxes available for {len(box_index)} video(s); those are cropped before tracking.")
+        else:
+            print("[INFO] No signer bounding boxes found (media_dataset/.msasl_boxes.json). For MS-ASL clips, run "
+                  "'python P4_get_msasl.py --boxes-only' first so videos are cropped to the signer.")
+        old_files = count_old_feature_files()
+        if old_files:
+            print(f"[INFO] {old_files} feature file(s) from an older feature version are in {FEATURES_DIR}. "
+                  "They are no longer used and can be deleted.")
 
         with HolisticSession(min_detection_confidence=0.5, min_tracking_confidence=0.5) as holistic_session:
             for label_dir in sorted(os.listdir(DATASET_DIR)):
@@ -360,12 +598,12 @@ def register_and_process_dataset(verbose_skips=True):
                             print(f"[WARN] No matching split metadata for: {video_file}. Skipping processing...")
                         continue
 
-                    # If valid 225-dim features already exist, re-sync DB row immediately
+                    # If valid features of the current version already exist, re-sync DB row immediately
                     if is_valid_cached_npy(output_feature_path):
                         upsert_training_record(cursor, video_path, label_dir, TARGET_FRAMES, output_feature_path, split_tag)
                         conn.commit()
                         if verbose_skips:
-                            print(f"Skipping {video_file} - valid 225-dim features already extracted (DB synced).")
+                            print(f"Skipping {video_file} - valid v{FEATURE_VERSION} features already extracted (DB synced).")
                         continue
 
                     if not extraction_available:
@@ -382,23 +620,26 @@ def register_and_process_dataset(verbose_skips=True):
 
                     print(f"Processing media: [{label_dir}] -> {video_file} (Split: {split_tag})...")
                     try:
-                        raw_features = extract_video_landmarks(video_path, holistic_session)
+                        box = box_index.get(f"{label_dir}/{video_file}")
+                        raw_features = extract_video_landmarks(video_path, holistic_session, box=box)
                         if len(raw_features) == 0:
                             print(f"[WARN] No frames extracted from {video_file}. Skipping...")
                             continue
 
-                        segmented_features = apply_velocity_segmentation(raw_features)
-                        fixed_features = resample_sequence(segmented_features, target_frames=TARGET_FRAMES)
+                        fixed_features = preprocess_sequence(raw_features, target_frames=TARGET_FRAMES)
 
                         save_npy_atomic(output_feature_path, fixed_features)
                         upsert_training_record(cursor, video_path, label_dir, len(fixed_features), output_feature_path, split_tag)
                         conn.commit()
+                        extracted_count += 1
                     except Exception as exc:
                         # A disk/permission error, SQLite lock, or any other unexpected failure on ONE
                         # clip must never abort an hours-long batch run; log it and keep going.
                         print(f"[ERROR] Failed to process {video_file}: {type(exc).__name__}: {exc}. Continuing...")
                         failed_count += 1
 
+        if extracted_count:
+            print(f"[INFO] Extracted features for {extracted_count} video(s) this run.")
         if no_split_count and not verbose_skips:
             print(f"[WARN] {no_split_count} video(s) skipped: no train/val/test tag in the filename or video_clips table.")
         if unextracted_count:
@@ -408,7 +649,7 @@ def register_and_process_dataset(verbose_skips=True):
     finally:
         conn.close()
 
-    print("\nHolistic feature extraction & 30-Frame Resampling complete! 225-dimension entries logged.")
+    print(f"\nFeature extraction complete (v{FEATURE_VERSION}: {TARGET_FRAMES} frames x {FEATURE_DIM} values per clip).")
 
 
 if __name__ == "__main__":

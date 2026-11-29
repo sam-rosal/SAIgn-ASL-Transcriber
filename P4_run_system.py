@@ -20,11 +20,11 @@ if SCRIPT_DIR not in sys.path:  # make the sibling P4_extract_features.py import
 # training uses, instead of a separate hand-reimplementation, makes that drift impossible. The same goes for
 # the per-frame landmark layout (extract_frame_landmarks).
 from P4_extract_features import (  # noqa: E402
-    apply_velocity_segmentation,
     extract_frame_landmarks,
-    resample_sequence,
+    preprocess_sequence,
     TARGET_FRAMES,
     FEATURE_DIM,
+    FEATURE_VERSION,
 )
 
 # The user interface lives in its own module (P4_ui.py) so it can be restyled/previewed independently.
@@ -45,7 +45,7 @@ CLASSES_PATH = os.path.join(SCRIPT_DIR, 'classes.json')
 
 SEQUENCE_LENGTH = TARGET_FRAMES          # kept in sync with P4_extract_features.py by import, not by copy
 EXPECTED_FEATURE_DIM = FEATURE_DIM       # ditto
-RAW_CAPTURE_WINDOW = 45  # ~1.5s rolling capture buffer before velocity segmentation + resampling
+RAW_CAPTURE_WINDOW = 45  # ~1.5s rolling capture buffer before preprocessing (gap fill, trim, resample)
 EXPRESSION_SEED_VERSION = 2  # Must match P4_setup_db.py. v2 = face-size-normalised ratio thresholds.
 
 DEBOUNCE_WINDOW_SIZE = 8
@@ -162,15 +162,11 @@ def load_db_cache():
 
 def prepare_live_sequence(raw_buffer, target_frames=SEQUENCE_LENGTH):
     """
-    Applies the EXACT SAME preprocessing training used (apply_velocity_segmentation then
-    resample_sequence, both imported from P4_extract_features.py) to the live rolling window,
-    so a static/low-motion sign is encoded the same way live as it was during training -- instead
-    of a separately-written approximation that can silently drift out of sync with training.
+    Applies the EXACT SAME preprocessing training used (preprocess_sequence, imported from
+    P4_extract_features.py) to the live rolling window, so the model sees live input prepared
+    identically to the clips it was trained on.
     """
-    features = np.array(raw_buffer, dtype=np.float32)
-    segmented = apply_velocity_segmentation(features)
-    resampled = resample_sequence(segmented, target_frames=target_frames)
-    return np.nan_to_num(resampled, nan=0.0, posinf=0.0, neginf=0.0)
+    return preprocess_sequence(np.array(raw_buffer, dtype=np.float32), target_frames=target_frames)
 
 
 def margin_confidence(value, threshold):
@@ -376,7 +372,7 @@ def run_recognition_engine(model, trained_labels, gesture_cache, expression_thre
                 else:
                     no_hand_frames += 1
 
-                keypoints = extract_frame_landmarks(results)
+                keypoints = extract_frame_landmarks(results, image_size=(frame.shape[1], frame.shape[0]))
                 raw_buffer.append(keypoints)
 
                 if no_hand_frames >= VOTE_CLEAR_NO_HAND_FRAMES:
@@ -465,10 +461,12 @@ def main():
     seq_len = input_shape[1] or SEQUENCE_LENGTH
     feature_dim = input_shape[2]
     if feature_dim != EXPECTED_FEATURE_DIM:
-        raise ValueError(
-            f"Model feature dimension mismatch: '{MODEL_PATH}' expects {feature_dim} features per frame, "
-            f"but Holistic extraction produces {EXPECTED_FEATURE_DIM}. Re-extract features and retrain the model."
+        print(
+            f"[ERROR] '{os.path.basename(MODEL_PATH)}' expects {feature_dim} values per frame, but the current "
+            f"feature format (v{FEATURE_VERSION}) produces {EXPECTED_FEATURE_DIM}. The model was trained on an older "
+            "feature format: run P4_train_model.py to re-extract features and retrain, then start this again."
         )
+        sys.exit(1)
 
     model_num_classes = output_shape[-1]
 

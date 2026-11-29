@@ -19,6 +19,10 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(SCRIPT_DIR, 'saign_vision.db')
 MEDIA_DATASET_DIR = os.path.join(SCRIPT_DIR, 'media_dataset')
 MANIFEST_PATH = os.path.join(MEDIA_DATASET_DIR, '.msasl_download_manifest.json')
+# Signer bounding box of every downloaded clip ('<sign folder>/<file>' -> [ymin, xmin, ymax, xmax], normalised).
+# P4_extract_features.py crops each video to it before tracking. Fill it for clips downloaded before this
+# existed with:  python P4_get_msasl.py --boxes-only
+BOX_INDEX_PATH = os.path.join(MEDIA_DATASET_DIR, '.msasl_boxes.json')
 PRIORITY_FILE_PATH = os.path.join(SCRIPT_DIR, 'priority_signs.txt')
 
 JSON_FILES = [
@@ -27,7 +31,7 @@ JSON_FILES = [
     os.path.join(SCRIPT_DIR, 'MSASL_test.json')
 ]
 
-MIN_VIDEOS_PER_CLASS = 3
+MIN_VIDEOS_PER_CLASS = 15
 BATCH_SIZE_CLASSES = 20  # Process _ signs classes per execution run (up to developer discretion; smaller batches are safer for flaky networks or throttled YouTube access)
 VALID_VIDEO_EXTS = ('.mp4', '.avi', '.mov', '.mkv')
 DOWNLOAD_TIMEOUT_SEC = 120
@@ -262,6 +266,81 @@ def save_download_manifest(manifest):
                 pass
 
 
+def _atomic_write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), suffix='.json.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=1)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def normalize_box(raw_box):
+    """MS-ASL 'box' -> [ymin, xmin, ymax, xmax] floats in 0..1, or None if missing/invalid."""
+    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+        return None
+    try:
+        ymin, xmin, ymax, xmax = (float(v) for v in raw_box)
+    except (TypeError, ValueError):
+        return None
+    if not (0.0 <= xmin < xmax <= 1.0 and 0.0 <= ymin < ymax <= 1.0):
+        return None
+    return [round(ymin, 5), round(xmin, 5), round(ymax, 5), round(xmax, 5)]
+
+
+def load_box_index():
+    if not os.path.exists(BOX_INDEX_PATH):
+        return {}
+    try:
+        with open(BOX_INDEX_PATH, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def save_box_index(box_index):
+    _atomic_write_json(BOX_INDEX_PATH, box_index)
+
+
+def is_downloaded_status(status):
+    return isinstance(status, str) and status != FAILED_MARKER and not status.startswith(RETRY_PREFIX)
+
+
+def sync_box_index(class_to_entries, manifest):
+    """
+    Records the signer box of every clip the manifest says is already downloaded (backfill for clips fetched
+    before boxes were tracked). Returns (box_index, number_added).
+    """
+    box_index = load_box_index()
+    added = 0
+    for folder_name, entries in class_to_entries.items():
+        folder_manifest = manifest.get(folder_name)
+        if not isinstance(folder_manifest, dict):
+            continue
+        for entry in entries:
+            box = normalize_box(entry.get('box'))
+            if box is None:
+                continue
+            for key in get_clip_keys(entry):
+                status = folder_manifest.get(key)
+                if is_downloaded_status(status):
+                    index_key = f"{folder_name}/{status}"
+                    if box_index.get(index_key) != box:
+                        box_index[index_key] = box
+                        added += 1
+                    break
+    if added:
+        save_box_index(box_index)
+    return box_index, added
+
+
 def transient_attempts(status):
     """Number of transient failures recorded in a '__RETRY__:<n>' status (0 for anything else)."""
     if isinstance(status, str) and status.startswith(RETRY_PREFIX):
@@ -454,6 +533,11 @@ def load_and_filter_metadata(priority_map, min_samples=3):
             total_entries += 1
 
     print(f"Total video metadata entries parsed across JSON splits: {total_entries}")
+
+    box_index, added = sync_box_index(class_to_entries, manifest)
+    if added:
+        print(f"[INFO] Recorded signer bounding boxes for {added} already-downloaded clip(s) "
+              f"({len(box_index)} in total, saved to {os.path.basename(BOX_INDEX_PATH)}).")
 
     valid_dataset = {}
     discarded_classes = 0
@@ -769,6 +853,7 @@ def fetch_msasl_dataset(skip_preflight=False):
         return
 
     manifest = load_download_manifest()
+    box_index = load_box_index()
     fallback_rank = len(priority_map)
 
     classes_with_pending = []
@@ -861,6 +946,10 @@ def fetch_msasl_dataset(skip_preflight=False):
 
             if status == DL_OK:
                 manifest[folder_name][clip_key] = file_name
+                box = normalize_box(entry.get('box'))
+                if box is not None and detail != ALREADY_ON_DISK:
+                    box_index[f"{folder_name}/{file_name}"] = box
+                    save_box_index(box_index)
                 success_count += 1
                 next_num += 1
                 transient_streak.clear()
@@ -927,6 +1016,14 @@ def fetch_msasl_dataset(skip_preflight=False):
 
 
 
+def update_boxes_only():
+    """--boxes-only: record signer boxes for already-downloaded clips, without downloading anything."""
+    priority_map = load_priority_map(PRIORITY_FILE_PATH)
+    load_and_filter_metadata(priority_map, min_samples=0)
+    print(f"Signer bounding boxes on record: {len(load_box_index())} clip(s) in {BOX_INDEX_PATH}")
+    print("Now re-run P4_train_model.py (or P4_extract_features.py) so videos are re-extracted with cropping.")
+
+
 def reset_transient_retries():
     """Clears '__RETRY__:<n>' records (e.g. ones burned by earlier sign-in errors) so those clips are retried."""
     manifest = load_download_manifest()
@@ -952,6 +1049,8 @@ def parse_args(argv=None):
                         help="forget earlier temporary-failure counts (fixes clips wrongly skipped after sign-in errors)")
     parser.add_argument("--retry-failed", action="store_true",
                         help="also re-attempt clips previously recorded as permanently unavailable")
+    parser.add_argument("--boxes-only", action="store_true",
+                        help="only record signer bounding boxes for already-downloaded clips (no downloading)")
     return parser.parse_args(argv)
 
 
@@ -973,6 +1072,9 @@ def apply_cli_overrides(args):
 if __name__ == "__main__":
     cli_args = parse_args()
     apply_cli_overrides(cli_args)
+    if cli_args.boxes_only:
+        update_boxes_only()
+        sys.exit(0)
     if cli_args.reset_retries:
         reset_transient_retries()
     fetch_msasl_dataset(skip_preflight=cli_args.skip_preflight)

@@ -1,15 +1,24 @@
 import json
+import math
 import os
 import sqlite3
 import sys
+from collections import Counter
 import numpy as np
 
 # --- Model Training & Preprocessing Imports ---
 from keras.models import Model
-from keras.layers import Input, LSTM, Dense, Dropout, Attention, GlobalAveragePooling1D
-from keras.callbacks import EarlyStopping
+from keras.layers import (Input, LSTM, Dense, Dropout, Attention, GlobalAveragePooling1D,
+                          LayerNormalization)
+from keras.callbacks import EarlyStopping, ReduceLROnPlateau
+from keras.optimizers import Adam
 from keras.utils import to_categorical
 from sklearn.preprocessing import LabelEncoder
+
+try:  # Keras 3
+    from keras.utils import PyDataset as _BatchSource
+except ImportError:  # Keras 2 / tf.keras
+    from keras.utils import Sequence as _BatchSource
 
 # --- System & Path Configurations ---
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -24,10 +33,35 @@ from P4_extract_features import (  # noqa: E402
     FEATURES_DIR,
     TARGET_FRAMES,
     FEATURE_DIM,
+    mirror_sequence,
+    resample_sequence,
+    transform_sequence,
+    HAND_OFFSETS,
+    HAND_DIM,
+    BODY_DIM,
 )
 
 MODEL_PATH = os.path.join(SCRIPT_DIR, 'asl_model.keras')
 CLASSES_PATH = os.path.join(SCRIPT_DIR, 'classes.json')
+
+# --- Training options ---
+# Signs with fewer TRAINING clips than this are left out of the model: with 1-4 examples the model can only
+# memorise them, and they drag accuracy on every other sign down. Download more clips for them (the list is
+# printed) or set this to 1 to train on everything.
+MIN_TRAIN_CLIPS_PER_CLASS = 5
+BATCH_SIZE = 32
+MAX_EPOCHS = 200
+EARLY_STOP_PATIENCE = 25
+LEARNING_RATE = 1e-3
+SEED = 42
+
+# Data augmentation (training batches only; validation always sees the real clips). Each time a clip is
+# drawn it gets a fresh random variation, so the model can't simply memorise the few clips it has.
+AUG_MIRROR_PROB = 0.5              # left/right mirror = a left-handed signer
+AUG_ROTATE_DEG = 8.0               # camera tilt, +/- degrees
+AUG_SCALE_RANGE = (0.9, 1.1)       # body-size estimate error
+AUG_TIME_CROP_MIN = 0.8            # keep a random 80-100% stretch of the clip (speed/timing variation)
+AUG_NOISE_STD = 0.01               # landmark jitter (only on body parts that are present)
 
 
 def resolve_npy_path(npy_path):
@@ -61,6 +95,7 @@ def prepare_tensors(data_list, expected_shape=(TARGET_FRAMES, FEATURE_DIM)):
     """
     X, y = [], []
     skipped = 0
+    shape_mismatches = 0
 
     for raw_npy_path, label in data_list:
         npy_path = resolve_npy_path(raw_npy_path)
@@ -76,7 +111,9 @@ def prepare_tensors(data_list, expected_shape=(TARGET_FRAMES, FEATURE_DIM)):
             continue
 
         if features.shape != expected_shape:
-            print(f"[WARN] Shape mismatch in '{npy_path}': got {features.shape}, expected {expected_shape}. Skipping...")
+            shape_mismatches += 1
+            if shape_mismatches <= 3:
+                print(f"[WARN] Shape mismatch in '{npy_path}': got {features.shape}, expected {expected_shape}. Skipping...")
             skipped += 1
             continue
 
@@ -84,6 +121,9 @@ def prepare_tensors(data_list, expected_shape=(TARGET_FRAMES, FEATURE_DIM)):
         X.append(features)
         y.append(label)
 
+    if shape_mismatches > 3:
+        print(f"[WARN] ... and {shape_mismatches - 3} more shape mismatch(es). These are usually features from an "
+              "older feature version whose video could not be re-extracted this run.")
     if skipped > 0:
         print(f"[WARN] Skipped {skipped} missing, corrupted, or shape-mismatched feature file(s).")
 
@@ -93,26 +133,108 @@ def prepare_tensors(data_list, expected_shape=(TARGET_FRAMES, FEATURE_DIM)):
     return np.array(X, dtype=np.float32), np.array(y)
 
 
+def augment_sequence(seq, rng):
+    """One random, realistic variation of a (TARGET_FRAMES, FEATURE_DIM) training clip."""
+    out = seq
+    if rng.random() < AUG_MIRROR_PROB:
+        out = mirror_sequence(out)
+
+    keep = rng.uniform(AUG_TIME_CROP_MIN, 1.0)
+    if keep < 0.999:
+        length = max(2, int(round(len(out) * keep)))
+        start = int(rng.integers(0, len(out) - length + 1))
+        out = resample_sequence(out[start:start + length], target_frames=len(seq))
+
+    out = transform_sequence(out, scale=rng.uniform(*AUG_SCALE_RANGE),
+                             angle_deg=rng.uniform(-AUG_ROTATE_DEG, AUG_ROTATE_DEG))
+
+    if AUG_NOISE_STD > 0:
+        noise = rng.normal(0.0, AUG_NOISE_STD, size=out.shape).astype(np.float32)
+        mask = np.zeros(out.shape, dtype=bool)
+        mask[:, :BODY_DIM] = np.any(np.abs(out[:, :BODY_DIM]) > 0, axis=1, keepdims=True)
+        for offset in HAND_OFFSETS:
+            present = out[:, offset:offset + 1] > 0.5
+            mask[:, offset + 1:offset + HAND_DIM] = present          # never on the presence flag itself
+        out = out + noise * mask
+    return out.astype(np.float32)
+
+
+class AugmentedBatches(_BatchSource):
+    """Shuffled training batches with fresh random augmentation every epoch."""
+
+    def __init__(self, X, y, batch_size=BATCH_SIZE, seed=SEED, **kwargs):
+        try:
+            super().__init__(**kwargs)
+        except TypeError:  # very old keras.utils.Sequence takes no arguments
+            super().__init__()
+        self.X, self.y, self.batch_size = X, y, batch_size
+        self.rng = np.random.default_rng(seed)
+        self.order = self.rng.permutation(len(X))
+
+    def __len__(self):
+        return math.ceil(len(self.X) / self.batch_size)
+
+    def __getitem__(self, index):
+        ids = self.order[index * self.batch_size:(index + 1) * self.batch_size]
+        batch_x = np.stack([augment_sequence(self.X[i], self.rng) for i in ids])
+        return batch_x, self.y[ids]
+
+    def on_epoch_end(self):
+        self.order = self.rng.permutation(len(self.X))
+
+
 def build_model(sequence_length, feature_dim, num_classes):
-    """LSTM + temporal self-attention classifier."""
+    """LSTM + temporal self-attention classifier, with dropout/normalisation sized for a small dataset."""
     inputs = Input(shape=(sequence_length, feature_dim))
 
-    # Recurrent layers retain full 30-step temporal sequences (return_sequences=True)
+    # Recurrent layers retain the full temporal sequence (return_sequences=True)
     x = LSTM(64, return_sequences=True)(inputs)
+    x = Dropout(0.3)(x)
     x = LSTM(128, return_sequences=True)(x)
+    x = Dropout(0.3)(x)
 
-    # Self-Attention layer weights key gesture frames across the 30-frame window
-    attention_out = Attention()([x, x])
+    # Self-attention weights the key frames of the sign across the window
+    x = Attention()([x, x])
+    x = LayerNormalization()(x)
 
-    # Condense temporal sequence into a single context vector before classification
-    x = GlobalAveragePooling1D()(attention_out)
-    x = Dropout(0.2)(x)
+    # Condense the temporal sequence into a single context vector before classification
+    x = GlobalAveragePooling1D()(x)
+    x = Dropout(0.4)(x)
     x = Dense(64, activation='relu')(x)
+    x = Dropout(0.3)(x)
     outputs = Dense(num_classes, activation='softmax')(x)
 
     model = Model(inputs=inputs, outputs=outputs)
-    model.compile(optimizer='Adam', loss='categorical_crossentropy', metrics=['categorical_accuracy'])
+    model.compile(optimizer=Adam(learning_rate=LEARNING_RATE), loss='categorical_crossentropy',
+                  metrics=['categorical_accuracy'])
     return model
+
+
+def drop_rare_classes(X, y, min_clips):
+    """Removes signs with fewer than min_clips training clips. Returns (X, y, dropped {label: count})."""
+    counts = Counter(y.tolist())
+    dropped = {label: n for label, n in counts.items() if n < min_clips}
+    if not dropped:
+        return X, y, {}
+    keep = np.array([label not in dropped for label in y], dtype=bool)
+    return X[keep], y[keep], dropped
+
+
+def print_dataset_summary(y_train_str, dropped):
+    counts = Counter(y_train_str.tolist())
+    if dropped:
+        names = ", ".join(f"{k} ({v})" for k, v in sorted(dropped.items(), key=lambda kv: kv[1]))
+        print(f"[INFO] Left out {len(dropped)} sign(s) with fewer than {MIN_TRAIN_CLIPS_PER_CLASS} training clips "
+              f"(clip count in brackets): {names[:600]}{' ...' if len(names) > 600 else ''}")
+    if not counts:
+        return
+    per_class = sorted(counts.values())
+    print(f"Signs trained: {len(counts)} | training clips per sign: min {per_class[0]}, "
+          f"median {per_class[len(per_class) // 2]}, max {per_class[-1]}")
+    print(f"Chance level (random guessing): {100.0 / len(counts):.2f}%")
+    if per_class[len(per_class) // 2] < 15:
+        print("[WARN] Most signs have fewer than ~15 training clips. Expect modest accuracy until more clips are "
+              "downloaded (P4_get_msasl.py) or recorded.")
 
 
 def save_model_and_classes(model, class_list):
@@ -140,7 +262,7 @@ def save_model_and_classes(model, class_list):
 def main():
     try:  # reproducible weight init / shuffling where supported
         from keras.utils import set_random_seed
-        set_random_seed(42)
+        set_random_seed(SEED)
     except Exception:
         pass
 
@@ -171,7 +293,16 @@ def main():
     if len(X_train) == 0:
         raise RuntimeError(
             "Zero valid training feature tensors could be loaded from disk. "
-            "Verify that .npy files exist in 'extracted_features/' with shape (30, 225)."
+            f"Verify that .npy files exist in 'extracted_features/' with shape ({TARGET_FRAMES}, {FEATURE_DIM})."
+        )
+
+    # Step 3b: Leave out signs with too few clips to learn from
+    X_train, y_train_str, dropped = drop_rare_classes(X_train, y_train_str, MIN_TRAIN_CLIPS_PER_CLASS)
+    print_dataset_summary(y_train_str, dropped)
+    if len(X_train) == 0:
+        raise RuntimeError(
+            f"No sign has at least {MIN_TRAIN_CLIPS_PER_CLASS} training clips. Download/record more clips, or lower "
+            "MIN_TRAIN_CLIPS_PER_CLASS at the top of P4_train_model.py."
         )
 
     # Step 4: One-Hot Encode Trained String Labels
@@ -206,35 +337,37 @@ def main():
         validation_tuple = None
         monitor_metric = 'loss'
 
-    sequence_length = X_train.shape[1]  # 30 frames
-    feature_dim = X_train.shape[2]      # 225 Holistic features
+    sequence_length = X_train.shape[1]  # TARGET_FRAMES
+    feature_dim = X_train.shape[2]      # FEATURE_DIM
 
     # Step 5: Define LSTM + Temporal Attention Architecture
     print("\n--- Building LSTM + Attention Neural Network ---")
     model = build_model(sequence_length, feature_dim, num_classes)
 
-    # Step 6: Define Early Stopping Callback
-    early_stopping = EarlyStopping(
-        monitor=monitor_metric,
-        patience=15,
-        restore_best_weights=True,
-        verbose=1
-    )
+    # Step 6: Callbacks -- stop when validation stops improving, and lower the learning rate on plateaus
+    callbacks = [
+        EarlyStopping(monitor=monitor_metric, patience=EARLY_STOP_PATIENCE, restore_best_weights=True, verbose=1),
+        ReduceLROnPlateau(monitor=monitor_metric, factor=0.5, patience=8, min_lr=1e-5, verbose=1),
+    ]
 
-    # Step 7: Train the Model
+    # Step 7: Train the Model on freshly augmented batches every epoch
     print("\n--- Commencing Training ---")
     model.fit(
-        X_train,
-        y_train,
+        AugmentedBatches(X_train, y_train, batch_size=BATCH_SIZE, seed=SEED),
         validation_data=validation_tuple,
-        epochs=150,
-        callbacks=[early_stopping],
-        batch_size=32
+        epochs=MAX_EPOCHS,
+        callbacks=callbacks,
     )
 
+    # Train vs validation accuracy tells you what to fix next:
+    #   train high + val low -> not enough / not varied enough data;  both low -> features or model.
+    train_loss, train_acc = model.evaluate(X_train, y_train, verbose=0)[:2]
+    print(f"\nBest-weights training accuracy:   {train_acc * 100:.2f}% (loss {train_loss:.4f})")
     if has_validation:
         val_loss, val_acc = model.evaluate(X_val, y_val, verbose=0)[:2]
-        print(f"\nBest-weights validation accuracy: {val_acc * 100:.2f}% (loss {val_loss:.4f})")
+        print(f"Best-weights validation accuracy: {val_acc * 100:.2f}% (loss {val_loss:.4f})")
+        if train_acc - val_acc > 0.35:
+            print("[INFO] Large train/validation gap: the model is memorising. More clips per sign will help most.")
 
     # Step 8: Save Model & Frozen Class Index Mapping (atomically)
     save_model_and_classes(model, label_encoder.classes_.tolist())
