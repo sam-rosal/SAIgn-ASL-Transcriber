@@ -86,7 +86,36 @@ def _usable_screen_area():
                         2 * frame_w + 2, caption + 2 * frame_h + 6)
         except Exception:
             pass
-    try:  # macOS / Linux (or Windows fallback): full screen size minus an assumed dock/panel
+    if sys.platform == 'darwin':
+        # NOT tkinter: the Tk bundled with many Python builds is too old for current macOS and aborts the whole
+        # process (NSInvalidArgumentException, uncatchable from Python). CoreGraphics is always present.
+        try:
+            import ctypes
+            import ctypes.util
+
+            class _CGPoint(ctypes.Structure):
+                _fields_ = [('x', ctypes.c_double), ('y', ctypes.c_double)]
+
+            class _CGSize(ctypes.Structure):
+                _fields_ = [('width', ctypes.c_double), ('height', ctypes.c_double)]
+
+            class _CGRect(ctypes.Structure):
+                _fields_ = [('origin', _CGPoint), ('size', _CGSize)]
+
+            cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreGraphics')
+                                         or '/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+            cg.CGMainDisplayID.restype = ctypes.c_uint32
+            cg.CGDisplayBounds.restype = _CGRect
+            cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+            bounds = cg.CGDisplayBounds(cg.CGMainDisplayID())          # in points, like OpenCV's window sizes
+            width, height = int(bounds.size.width), int(bounds.size.height)
+            if width > 0 and height > 0:
+                menu_bar = 25                                           # top menu bar; the Dock is FALLBACK_PANEL_PX
+                return (0, menu_bar, width, max(200, height - menu_bar - FALLBACK_PANEL_PX), *FALLBACK_CHROME_PX)
+        except Exception:
+            pass
+        return None
+    try:  # Linux (or Windows fallback): full screen size minus an assumed panel
         import tkinter
         root = tkinter.Tk()
         root.withdraw()
