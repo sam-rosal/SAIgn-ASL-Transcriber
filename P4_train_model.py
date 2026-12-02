@@ -424,8 +424,7 @@ def main():
                 epochs=best_epochs,
                 callbacks=[ReduceLROnPlateau(monitor='loss', factor=0.5, patience=8, min_lr=1e-5, verbose=1)],
             )
-            print("[INFO] The saved model was trained on train + validation clips; check it with P4_benchmark.py "
-                  "(test split). The validation accuracy above was measured before this step.")
+
 
     # Step 8: Save Model & Frozen Class Index Mapping (atomically)
     save_model_and_classes(model, label_encoder.classes_.tolist())
