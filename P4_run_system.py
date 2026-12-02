@@ -48,6 +48,8 @@ EXPECTED_FEATURE_DIM = FEATURE_DIM       # ditto
 RAW_CAPTURE_WINDOW = 45  # ~1.5s rolling capture buffer before preprocessing (gap fill, trim, resample)
 EXPRESSION_SEED_VERSION = 2  # Must match P4_setup_db.py. v2 = face-size-normalised ratio thresholds.
 
+CAMERA_INDEX = 0          # 0 = built-in/default webcam; try 1, 2... for an external camera
+
 DEBOUNCE_WINDOW_SIZE = 8
 DEBOUNCE_CONSENSUS_COUNT = 5
 VOTE_CLEAR_NO_HAND_FRAMES = 5   # Flush stale vote history after ~0.17s without hands
@@ -307,6 +309,35 @@ def detect_expressions(results, thresholds, image_size=None):
     return active_emotions
 
 
+def open_camera(index=0):
+    """
+    Opens the webcam with the capture backend that works best on each OS (DirectShow, then Media Foundation on
+    Windows -- MSMF alone is often slow to start or fails on some laptops; AVFoundation on macOS), falling back
+    to OpenCV's default. Returns an opened cv2.VideoCapture, or None.
+    """
+    if sys.platform.startswith('win'):
+        backends = [getattr(cv2, 'CAP_DSHOW', None), getattr(cv2, 'CAP_MSMF', None), None]
+    elif sys.platform == 'darwin':
+        backends = [getattr(cv2, 'CAP_AVFOUNDATION', None), None]
+    else:
+        backends = [None]
+
+    for backend in backends:
+        try:
+            cap = cv2.VideoCapture(index) if backend is None else cv2.VideoCapture(index, backend)
+        except Exception:
+            continue
+        if cap is not None and cap.isOpened():
+            ok, frame = cap.read()            # some backends "open" but never deliver frames
+            if ok and frame is not None and frame.size:
+                return cap
+        try:
+            cap.release()
+        except Exception:
+            pass
+    return None
+
+
 def run_recognition_engine(model, trained_labels, gesture_cache, expression_thresholds, sequence_length):
     window_name = 'SAIgn - Live Recognition Engine'
     labels = trained_labels if trained_labels else ['UNKNOWN']
@@ -318,12 +349,18 @@ def run_recognition_engine(model, trained_labels, gesture_cache, expression_thre
         )
     mp_holistic = mp.solutions.holistic
 
-    cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
-        raise RuntimeError(
-            "Could not open webcam (camera index 0). "
-            "Verify that no other app is using the camera and macOS Camera permissions are granted."
-        )
+    cap = open_camera(CAMERA_INDEX)
+    if cap is None:
+        if sys.platform == 'darwin':
+            hint = ("On macOS, allow camera access for the app you run Python from (Terminal, VS Code, PyCharm...) "
+                    "in System Settings > Privacy & Security > Camera, then restart that app.")
+        elif sys.platform.startswith('win'):
+            hint = ("On Windows, check Settings > Privacy & security > Camera: 'Camera access' and 'Let desktop apps "
+                    "access your camera' must be on.")
+        else:
+            hint = "Check that the camera is connected and you have permission to use it."
+        raise RuntimeError(f"Could not open the webcam (camera index {CAMERA_INDEX}). Make sure no other app is "
+                           f"using it. {hint}")
 
     raw_buffer = deque(maxlen=max(RAW_CAPTURE_WINDOW, sequence_length))
     prediction_history = deque(maxlen=DEBOUNCE_WINDOW_SIZE)

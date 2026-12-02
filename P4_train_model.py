@@ -12,6 +12,7 @@ from keras.layers import (Input, LSTM, Dense, Dropout, Attention, GlobalAverageP
                           LayerNormalization)
 from keras.callbacks import EarlyStopping, ReduceLROnPlateau
 from keras.optimizers import Adam
+from keras.regularizers import l2
 from keras.utils import to_categorical
 from sklearn.preprocessing import LabelEncoder
 
@@ -58,10 +59,23 @@ SEED = 42
 # Data augmentation (training batches only; validation always sees the real clips). Each time a clip is
 # drawn it gets a fresh random variation, so the model can't simply memorise the few clips it has.
 AUG_MIRROR_PROB = 0.5              # left/right mirror = a left-handed signer
-AUG_ROTATE_DEG = 8.0               # camera tilt, +/- degrees
+AUG_ROTATE_DEG = 10.0              # camera tilt, +/- degrees
 AUG_SCALE_RANGE = (0.9, 1.1)       # body-size estimate error
 AUG_TIME_CROP_MIN = 0.8            # keep a random 80-100% stretch of the clip (speed/timing variation)
 AUG_NOISE_STD = 0.01               # landmark jitter (only on body parts that are present)
+# Validation clips are signed by DIFFERENT people than the training clips, so the model has to cope with other
+# body and hand proportions and signing styles. These two stretch width and height independently to imitate that:
+AUG_BODY_STRETCH = (0.88, 1.12)    # body points / hand positions: wider or narrower, longer or shorter arm reach
+AUG_HAND_STRETCH = (0.92, 1.08)    # handshape points: longer/shorter or wider/narrower hands and fingers
+
+# Weight decay on the dense layers: keeps the model from leaning on a few very specific features (memorising).
+L2_WEIGHT_DECAY = 1e-4
+
+# After the normal run has found the best number of epochs using the validation split, train a fresh model on
+# train + validation clips together for that many epochs and save THAT one (about 20-25% more data per sign,
+# the most effective cure for overfitting). Validation accuracy can't be measured on that final model; judge it
+# with P4_benchmark.py on the untouched test split. Leave False while you are still comparing settings.
+FINAL_FIT_ON_TRAIN_AND_VAL = False
 
 
 def resolve_npy_path(npy_path):
@@ -133,6 +147,24 @@ def prepare_tensors(data_list, expected_shape=(TARGET_FRAMES, FEATURE_DIM)):
     return np.array(X, dtype=np.float32), np.array(y)
 
 
+def stretch_proportions(seq, rng):
+    """
+    Imitates a signer with different proportions: stretches x and y of body/hand POSITIONS and of the HANDSHAPE
+    by separate random factors. Presence flags and missing (all-zero) parts are left untouched.
+    """
+    out = np.array(seq, dtype=np.float32, copy=True)
+    bx, by = rng.uniform(*AUG_BODY_STRETCH, size=2)
+    hx, hy = rng.uniform(*AUG_HAND_STRETCH, size=2)
+    out[:, 0:BODY_DIM:2] *= bx                       # body points are (x, y) pairs
+    out[:, 1:BODY_DIM:2] *= by
+    for offset in HAND_OFFSETS:
+        out[:, offset + 1] *= bx                     # wrist position in the body frame
+        out[:, offset + 2] *= by
+        out[:, offset + 3:offset + HAND_DIM:3] *= hx  # handshape x
+        out[:, offset + 4:offset + HAND_DIM:3] *= hy  # handshape y
+    return out
+
+
 def augment_sequence(seq, rng):
     """One random, realistic variation of a (TARGET_FRAMES, FEATURE_DIM) training clip."""
     out = seq
@@ -147,6 +179,7 @@ def augment_sequence(seq, rng):
 
     out = transform_sequence(out, scale=rng.uniform(*AUG_SCALE_RANGE),
                              angle_deg=rng.uniform(-AUG_ROTATE_DEG, AUG_ROTATE_DEG))
+    out = stretch_proportions(out, rng)
 
     if AUG_NOISE_STD > 0:
         noise = rng.normal(0.0, AUG_NOISE_STD, size=out.shape).astype(np.float32)
@@ -200,9 +233,9 @@ def build_model(sequence_length, feature_dim, num_classes):
     # Condense the temporal sequence into a single context vector before classification
     x = GlobalAveragePooling1D()(x)
     x = Dropout(0.4)(x)
-    x = Dense(64, activation='relu')(x)
+    x = Dense(64, activation='relu', kernel_regularizer=l2(L2_WEIGHT_DECAY))(x)
     x = Dropout(0.3)(x)
-    outputs = Dense(num_classes, activation='softmax')(x)
+    outputs = Dense(num_classes, activation='softmax', kernel_regularizer=l2(L2_WEIGHT_DECAY))(x)
 
     model = Model(inputs=inputs, outputs=outputs)
     model.compile(optimizer=Adam(learning_rate=LEARNING_RATE), loss='categorical_crossentropy',
@@ -352,7 +385,7 @@ def main():
 
     # Step 7: Train the Model on freshly augmented batches every epoch
     print("\n--- Commencing Training ---")
-    model.fit(
+    history = model.fit(
         AugmentedBatches(X_train, y_train, batch_size=BATCH_SIZE, seed=SEED),
         validation_data=validation_tuple,
         epochs=MAX_EPOCHS,
@@ -366,8 +399,33 @@ def main():
     if has_validation:
         val_loss, val_acc = model.evaluate(X_val, y_val, verbose=0)[:2]
         print(f"Best-weights validation accuracy: {val_acc * 100:.2f}% (loss {val_loss:.4f})")
-        if train_acc - val_acc > 0.35:
-            print("[INFO] Large train/validation gap: the model is memorising. More clips per sign will help most.")
+        gap = train_acc - val_acc
+        if gap > 0.15:
+            print(f"[INFO] Train/validation gap of {gap * 100:.0f} points: the model fits the training signers better "
+                  "than new ones (overfitting). More clips per sign, from more different signers, helps most; "
+                  "FINAL_FIT_ON_TRAIN_AND_VAL adds the validation clips to the final model.")
+
+    # Step 7b (optional): retrain on train + validation for the best epoch count found above
+    if FINAL_FIT_ON_TRAIN_AND_VAL and has_validation:
+        val_losses = history.history.get('val_loss') or []
+        best_epochs = int(np.argmin(val_losses)) + 1 if val_losses else None
+        if best_epochs:
+            print(f"\n--- Final fit: fresh model on train + validation clips for {best_epochs} epoch(s) ---")
+            X_all = np.concatenate([X_train, X_val])
+            y_all = np.concatenate([y_train, y_val])
+            try:
+                from keras.utils import set_random_seed
+                set_random_seed(SEED)
+            except Exception:
+                pass
+            model = build_model(sequence_length, feature_dim, num_classes)
+            model.fit(
+                AugmentedBatches(X_all, y_all, batch_size=BATCH_SIZE, seed=SEED),
+                epochs=best_epochs,
+                callbacks=[ReduceLROnPlateau(monitor='loss', factor=0.5, patience=8, min_lr=1e-5, verbose=1)],
+            )
+            print("[INFO] The saved model was trained on train + validation clips; check it with P4_benchmark.py "
+                  "(test split). The validation accuracy above was measured before this step.")
 
     # Step 8: Save Model & Frozen Class Index Mapping (atomically)
     save_model_and_classes(model, label_encoder.classes_.tolist())
