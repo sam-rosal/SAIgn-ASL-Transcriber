@@ -191,7 +191,7 @@ HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8),
               (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
 
 HEADER_KEY_HINTS = {'full_btn': 'F', 'menu_btn': 'Esc'}
-SHORTCUTS_TEXT = "Keys: H help - F full screen - C clear transcript - Esc menu"
+SHORTCUTS_TEXT = "Keys: H help - F full screen - C clear transcript - N reset neutral face - Esc menu"
 CONFIDENCE_SCALE_LABELS = [("0-24%", "Low"), ("25-49%", "Fair"), ("50-74%", "Moderate"), ("75-100%", "High")]
 CONFIDENCE_FOOTNOTE = ("Higher confidence means the model favours its prediction more strongly; "
                        "it does not guarantee accuracy. Emotion labels are estimates based on facial cues.")

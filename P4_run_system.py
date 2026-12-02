@@ -1,5 +1,4 @@
 import json
-import operator
 import os
 import sqlite3
 import sys
@@ -46,7 +45,7 @@ CLASSES_PATH = os.path.join(SCRIPT_DIR, 'classes.json')
 SEQUENCE_LENGTH = TARGET_FRAMES          # kept in sync with P4_extract_features.py by import, not by copy
 EXPECTED_FEATURE_DIM = FEATURE_DIM       # ditto
 RAW_CAPTURE_WINDOW = 45  # ~1.5s rolling capture buffer before preprocessing (gap fill, trim, resample)
-EXPRESSION_SEED_VERSION = 2  # Must match P4_setup_db.py. v2 = face-size-normalised ratio thresholds.
+EXPRESSION_SEED_VERSION = 3  # Must match P4_setup_db.py. v3 = thresholds are CHANGES from your own neutral face.
 
 CAMERA_INDEX = 0          # 0 = built-in/default webcam; try 1, 2... for an external camera
 
@@ -60,6 +59,16 @@ NO_HAND_RESET_FRAMES = 15       # Reset active sign HUD after ~0.5s with no hand
 # just past it -> 0% (red), EXPRESSION_FULL_MARGIN beyond it -> 100% (green).
 EXPRESSION_FULL_MARGIN = 0.5
 EXPRESSION_SMOOTHING = 0.3      # per-frame blend toward the new value (0..1); lower = steadier colours
+
+# Neutral-face calibration. Faces (and laptop camera angles) differ too much for fixed thresholds -- a resting
+# face could read as "Confused". So the first EXPRESSION_CALIBRATION_FRAMES frames with a visible face are taken as
+# YOUR neutral face, and expressions are detected as changes from it. Press N during recognition to recalibrate.
+EXPRESSION_CALIBRATION_FRAMES = 30
+EXPRESSION_BASELINE_DRIFT = 0.02   # while the face reads Neutral, the baseline slowly follows small posture changes
+EXPRESSION_ON_FRAMES = 4           # a label must hold this many frames before it shows (ignores blinks/jitter)
+EXPRESSION_OFF_FRAMES = 6          # ...and stays this many frames after it stops (no flicker)
+CALIBRATING_TEXT = "Calibrating - keep a neutral face"
+RECALIBRATE_KEYS = (ord('n'), ord('N'))
 
 # ==============================================================================
 # HELPER FUNCTIONS: DATABASE, LABELS & SIGNAL PROCESSING
@@ -94,17 +103,76 @@ def load_trained_classes():
     return []
 
 
+def read_expression_thresholds(cursor):
+    """
+    Reads the emotion thresholds from the expression_thresholds table. Returns {} if the table is missing/empty,
+    or if it holds values from an older P4_setup_db.py (raw image-fraction units, incompatible with the
+    ratio-based metrics in detect_expressions).
+    """
+    thresholds = {}
+    try:
+        cursor.execute("SELECT blendshape_name, display_name, activation_threshold FROM expression_thresholds;")
+        for blendshape, display_name, threshold in cursor.fetchall():
+            if not blendshape or threshold is None:
+                continue
+            try:
+                parsed_threshold = float(threshold)
+            except (TypeError, ValueError):
+                continue
+            thresholds[blendshape] = {
+                'display_name': display_name or blendshape,
+                'threshold': parsed_threshold
+            }
+    except sqlite3.OperationalError:
+        return {}
+
+    try:
+        row = cursor.execute("SELECT value FROM app_meta WHERE key = 'expression_seed_version';").fetchone()
+        seed_version = int(row[0]) if row and str(row[0]).strip().isdigit() else 0
+    except sqlite3.OperationalError:
+        seed_version = 0
+    if thresholds and seed_version < EXPRESSION_SEED_VERSION:
+        return {}
+    return thresholds
+
+
+def install_default_expression_thresholds(conn):
+    """
+    Emotion detection needs the thresholds P4_setup_db.py seeds. If they are missing (setup never run on this
+    database) or in the old format, install the defaults now instead of leaving the Emotion card on
+    'Not configured'. Uses P4_setup_db.py's own seeding, which never overwrites thresholds you tuned yourself.
+    """
+    try:
+        from P4_setup_db import seed_expression_thresholds
+    except Exception as e:  # P4_setup_db.py missing or broken
+        print(f"[WARN] Could not load default expression thresholds from P4_setup_db.py ({e}). "
+              "Emotion detection stays off.")
+        return False
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS expression_thresholds (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                blendshape_name TEXT UNIQUE NOT NULL,
+                display_name TEXT NOT NULL,
+                activation_threshold REAL NOT NULL
+            );""")
+        seed_expression_thresholds(cursor, force=False)
+        conn.commit()
+        return True
+    except sqlite3.Error as e:
+        print(f"[WARN] Could not install default expression thresholds ({e}). Emotion detection stays off.")
+        return False
+
+
 def load_db_cache():
     """
     Loads display name mappings, confidence thresholds, and facial expression
-    thresholds from SQLite.
+    thresholds from SQLite (installing the default expression thresholds if there are none).
     """
     trained_labels = load_trained_classes()
     gesture_cache = {}
     expression_thresholds = {}
-
-    if not os.path.exists(DB_PATH):
-        return trained_labels, gesture_cache, expression_thresholds
 
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     try:
@@ -126,33 +194,11 @@ def load_db_cache():
         except sqlite3.OperationalError:
             pass
 
-        try:
-            cursor.execute("SELECT blendshape_name, display_name, activation_threshold FROM expression_thresholds;")
-            for blendshape, display_name, threshold in cursor.fetchall():
-                if not blendshape or threshold is None:
-                    continue
-                try:
-                    parsed_threshold = float(threshold)
-                except (TypeError, ValueError):
-                    continue
-                expression_thresholds[blendshape] = {
-                    'display_name': display_name or blendshape,
-                    'threshold': parsed_threshold
-                }
-        except sqlite3.OperationalError:
-            pass
-
-        # Thresholds seeded by older P4_setup_db.py versions use raw image-fraction units that
-        # are incompatible with the ratio-based metrics below, so don't apply them.
-        try:
-            row = cursor.execute("SELECT value FROM app_meta WHERE key = 'expression_seed_version';").fetchone()
-            seed_version = int(row[0]) if row and str(row[0]).strip().isdigit() else 0
-        except sqlite3.OperationalError:
-            seed_version = 0
-        if expression_thresholds and seed_version < EXPRESSION_SEED_VERSION:
-            print("[WARN] expression_thresholds in the database use the old unit system. "
-                  "Re-run P4_setup_db.py to install the updated values; expression detection is disabled until then.")
-            expression_thresholds = {}
+        expression_thresholds = read_expression_thresholds(cursor)
+        if not expression_thresholds and install_default_expression_thresholds(conn):
+            expression_thresholds = read_expression_thresholds(conn.cursor())
+        if not expression_thresholds:
+            print("[WARN] No usable expression thresholds; the Emotion card will show 'Not configured'.")
     finally:
         conn.close()
 
@@ -196,117 +242,156 @@ def smooth_expression_confidence(active, state, alpha=EXPRESSION_SMOOTHING):
     return smoothed
 
 
-def detect_expressions(results, thresholds, image_size=None):
+# Each threshold name -> (metric, direction). direction +1: the expression INCREASES the metric compared with
+# your neutral face; -1: it DECREASES it. All metrics are ratios of face size (outer-eye-corner distance).
+EXPRESSION_RULES = {
+    'mouthSmileLeft': ('corner_lift_l', +1), 'mouthSmileRight': ('corner_lift_r', +1),
+    'mouthFrownLeft': ('corner_lift_l', -1), 'mouthFrownRight': ('corner_lift_r', -1),
+    'browInnerUp': ('inner_brow', +1),
+    'browSquint': ('brow_gap', -1), 'browLowerer': ('brow_gap', -1),
+    'jawOpen': ('jaw', +1),
+    'eyeWideLeft': ('eye_open_l', +1), 'eyeWideRight': ('eye_open_r', +1),
+    'eyeSquintLeft': ('eye_open_l', -1), 'eyeSquintRight': ('eye_open_r', -1),
+    'mouthPucker': ('mouth_width', -1),
+    'noseSneerLeft': ('nose_lip', -1), 'noseSneerRight': ('nose_lip', -1),
+}
+# Checked in this order; within a group only the first (strongest) label that fires is used.
+EXPRESSION_GROUPS = [
+    ('mouthSmileLeft', 'mouthSmileRight'), ('mouthFrownLeft', 'mouthFrownRight'), ('browInnerUp',),
+    ('browSquint', 'browLowerer'),  # stricter (larger) brow lowering first
+    ('jawOpen',), ('eyeWideLeft', 'eyeWideRight'), ('eyeSquintLeft', 'eyeSquintRight'), ('mouthPucker',),
+    ('noseSneerLeft', 'noseSneerRight'),
+]
+
+
+def compute_face_metrics(results, image_size=None):
     """
-    Geometric facial-expression detection from the 468-point face mesh.
+    Geometric measurements of the 468-point face mesh, each a RATIO of the face's own size (S = distance between
+    the outer eye corners, landmarks 33 and 263, in pixels), so they don't depend on camera distance or frame shape:
 
-    Every metric is expressed as a RATIO of the face's own size (S = distance between the outer
-    eye corners, landmarks 33 and 263), measured in PIXELS (image_size = (width, height)). That makes
-    thresholds independent of camera distance and frame aspect ratio. Metric definitions
-    (thresholds in the DB's expression_thresholds table are in these units):
+      brow_gap      : mid/inner brow (105,66,107 / 334,296,336) to upper eyelid (159 / 386), both sides averaged
+      inner_brow    : inner brow (55 / 285) to nose bridge (6), both sides averaged
+      eye_open_l/_r : eyelid opening (159-145 / 386-374)
+      corner_lift_* : how far each mouth corner (61 / 291) sits ABOVE the upper-lip centre (13)
+      jaw           : inner-lip gap (13-14)
+      mouth_width   : mouth corner to corner (61-291)
+      nose_lip      : nose bridge (197) to upper lip (0)
 
-      browSquint / browLowerer : |lm70.y  - lm159.y| / S     brow-to-eyelid gap          (smaller = lowered)
-      browInnerUp              : |lm55.y  - lm6.y|   / S     inner brow-to-nose bridge   (larger  = raised)
-      eyeWide* / eyeSquint*    : |lid_top.y - lid_bottom.y| / S  (159/145 and 386/374)   (larger = wider)
-      mouthSmile*              : (lm13.y - corner.y) / S     corner LIFT above upper-lip centre (corners 61 / 291)
-      mouthFrown*              : (corner.y - lm13.y) / S     corner DROP below upper-lip centre
-      jawOpen                  : |lm14.y - lm13.y|   / S     inner-lip gap
-      mouthPucker              : |lm291.x - lm61.x|  / S     mouth width                 (smaller = puckered)
-      noseSneer*               : |lm197.y - lm0.y|   / S     nose bridge-to-upper-lip    (smaller = sneer)
-
-    Returns a list of (label, confidence) pairs, where confidence (0..1) is how far the metric is past its
-    threshold (see margin_confidence). The "Neutral" fallback has confidence None.
+    Returns a dict, or None if there is no usable face.
     """
-    active_emotions = []
-    if not results.face_landmarks or not thresholds:
-        return active_emotions
-
+    if not results.face_landmarks:
+        return None
     landmarks = results.face_landmarks.landmark
     if len(landmarks) < 468:
-        return active_emotions
-
+        return None
     width, height = image_size if image_size else (1.0, 1.0)
 
-    def px(i):
-        return landmarks[i].x * width, landmarks[i].y * height
+    def x(i):
+        return landmarks[i].x * width
 
-    (lx, ly), (rx, ry) = px(33), px(263)
-    scale = float(np.hypot(rx - lx, ry - ly))
+    def y(i):
+        return landmarks[i].y * height
+
+    scale = float(np.hypot(x(263) - x(33), y(263) - y(33)))
     if not np.isfinite(scale) or scale < 1e-6:
-        return active_emotions
+        return None
 
-    def vdist(a, b):
-        return abs(px(a)[1] - px(b)[1]) / scale
+    def mean_y(ids):
+        return sum(y(i) for i in ids) / len(ids)
 
-    def vdiff(a, b):  # signed: (a.y - b.y) / S   (image y grows downward)
-        return (px(a)[1] - px(b)[1]) / scale
+    metrics = {
+        'brow_gap': (abs(mean_y((105, 66, 107)) - y(159)) + abs(mean_y((334, 296, 336)) - y(386))) / (2 * scale),
+        'inner_brow': (abs(y(55) - y(6)) + abs(y(285) - y(6))) / (2 * scale),
+        'eye_open_l': abs(y(159) - y(145)) / scale,
+        'eye_open_r': abs(y(386) - y(374)) / scale,
+        'corner_lift_l': (y(13) - y(61)) / scale,
+        'corner_lift_r': (y(13) - y(291)) / scale,
+        'jaw': abs(y(14) - y(13)) / scale,
+        'mouth_width': abs(x(291) - x(61)) / scale,
+        'nose_lip': abs(y(197) - y(0)) / scale,
+    }
+    return metrics if all(np.isfinite(v) for v in metrics.values()) else None
 
-    def hdist(a, b):
-        return abs(px(a)[0] - px(b)[0]) / scale
+
+def detect_expressions(metrics, baseline, thresholds):
+    """
+    Compares this frame's face metrics with your neutral baseline. A threshold is the CHANGE (in face-size units)
+    a metric must make in the expression's direction. Returns [(label, confidence 0..1)], or [] if neutral.
+    """
+    active = []
+    if not metrics or not baseline or not thresholds:
+        return active
 
     def add(label, conf):
-        for i, (existing, existing_conf) in enumerate(active_emotions):
-            if existing == label:  # same label from two metrics: keep the stronger evidence
-                if conf is not None and (existing_conf is None or conf > existing_conf):
-                    active_emotions[i] = (label, conf)
+        for i, (existing, existing_conf) in enumerate(active):
+            if existing == label:  # same label from two rules: keep the stronger evidence
+                active[i] = (label, max(conf, existing_conf))
                 return
-        active_emotions.append((label, conf))
+        active.append((label, conf))
 
-    def pair_check(left_key, right_key, left_val, right_val, op, default_label):
-        hits = [
-            margin_confidence(val, thresholds[key]['threshold'])
-            for key, val in ((left_key, left_val), (right_key, right_val))
-            if key in thresholds and op(val, thresholds[key]['threshold'])
-        ]
-        if hits:
-            source = thresholds.get(left_key) or thresholds.get(right_key) or {}
-            add(source.get('display_name', default_label), max(hits))
+    for group in EXPRESSION_GROUPS:
+        for key in group:
+            if key not in thresholds or key not in EXPRESSION_RULES:
+                continue
+            metric, direction = EXPRESSION_RULES[key]
+            change = direction * (metrics[metric] - baseline[metric])
+            threshold = thresholds[key]['threshold']
+            if threshold > 0 and change > threshold:
+                add(thresholds[key]['display_name'], margin_confidence(change, threshold))
+                if key in ('browSquint', 'browLowerer'):
+                    break  # only the strictest brow-lowering label
+    return active
 
-    # Brow furrow / squint (stricter 'browSquint' checked before 'browLowerer')
-    if 'browLowerer' in thresholds or 'browSquint' in thresholds:
-        brow_gap = vdist(70, 159)
-        if 'browSquint' in thresholds and brow_gap < thresholds['browSquint']['threshold']:
-            add(thresholds['browSquint']['display_name'], margin_confidence(brow_gap, thresholds['browSquint']['threshold']))
-        elif 'browLowerer' in thresholds and brow_gap < thresholds['browLowerer']['threshold']:
-            add(thresholds['browLowerer']['display_name'], margin_confidence(brow_gap, thresholds['browLowerer']['threshold']))
 
-    # Inner brow raise
-    if 'browInnerUp' in thresholds and vdist(55, 6) > thresholds['browInnerUp']['threshold']:
-        add(thresholds['browInnerUp']['display_name'], margin_confidence(vdist(55, 6), thresholds['browInnerUp']['threshold']))
+class ExpressionTracker:
+    """
+    Turns per-frame face metrics into the Emotion card's content: calibrates your neutral face, detects changes
+    from it, and holds labels for a few frames so blinks and landmark jitter don't make it flicker.
+    """
 
-    # Eye aperture (shared between eyeWide and eyeSquint)
-    left_eye_open = vdist(159, 145)
-    right_eye_open = vdist(386, 374)
-    pair_check('eyeWideLeft', 'eyeWideRight', left_eye_open, right_eye_open, operator.gt, 'Fearful / Startled')
-    pair_check('eyeSquintLeft', 'eyeSquintRight', left_eye_open, right_eye_open, operator.lt, 'Suspicious / Wincing')
+    def __init__(self, thresholds):
+        self.thresholds = thresholds
+        self.neutral_label = (thresholds.get('faceNeutral') or {}).get('display_name', 'Neutral')
+        self.recalibrate()
 
-    # Smile (corners lifted above the upper-lip centre) / Frown (corners dropped below it)
-    if 'mouthSmileLeft' in thresholds or 'mouthSmileRight' in thresholds:
-        pair_check('mouthSmileLeft', 'mouthSmileRight',
-                   vdiff(13, 61), vdiff(13, 291), operator.gt, 'Happy')
+    def recalibrate(self):
+        self.samples = []
+        self.baseline = None
+        self.on_count, self.off_count, self.shown, self.conf_state = {}, {}, {}, {}
 
-    if 'mouthFrownLeft' in thresholds or 'mouthFrownRight' in thresholds:
-        pair_check('mouthFrownLeft', 'mouthFrownRight',
-                   vdiff(61, 13), vdiff(291, 13), operator.gt, 'Sad / Concerned')
+    def update(self, metrics):
+        if metrics is None:
+            return [("Face not visible", None)]
+        if self.baseline is None:
+            self.samples.append(metrics)
+            if len(self.samples) < EXPRESSION_CALIBRATION_FRAMES:
+                return [(CALIBRATING_TEXT, None)]
+            self.baseline = {k: float(np.median([m[k] for m in self.samples])) for k in metrics}
+            self.samples = []
 
-    # Jaw drop / open mouth
-    if 'jawOpen' in thresholds and vdist(14, 13) > thresholds['jawOpen']['threshold']:
-        add(thresholds['jawOpen']['display_name'], margin_confidence(vdist(14, 13), thresholds['jawOpen']['threshold']))
+        active = dict(detect_expressions(metrics, self.baseline, self.thresholds))
 
-    # Mouth pucker / horizontal narrowing
-    if 'mouthPucker' in thresholds and hdist(291, 61) < thresholds['mouthPucker']['threshold']:
-        add(thresholds['mouthPucker']['display_name'], margin_confidence(hdist(291, 61), thresholds['mouthPucker']['threshold']))
+        # Hysteresis: show a label after EXPRESSION_ON_FRAMES frames in a row, hide it after EXPRESSION_OFF_FRAMES
+        for label in set(active) | set(self.on_count) | set(self.shown):
+            if label in active:
+                self.on_count[label] = self.on_count.get(label, 0) + 1
+                self.off_count[label] = 0
+                if self.on_count[label] >= EXPRESSION_ON_FRAMES:
+                    self.shown[label] = active[label]
+            else:
+                self.on_count.pop(label, None)
+                self.off_count[label] = self.off_count.get(label, 0) + 1
+                if self.off_count[label] >= EXPRESSION_OFF_FRAMES:
+                    self.shown.pop(label, None)
+                    self.off_count.pop(label, None)
 
-    # Nose sneer
-    if 'noseSneerLeft' in thresholds or 'noseSneerRight' in thresholds:
-        nose_dist = vdist(197, 0)
-        pair_check('noseSneerLeft', 'noseSneerRight', nose_dist, nose_dist, operator.lt, 'Disgust')
+        if not active and not self.shown:
+            # Genuinely neutral: let the baseline follow slow posture/lighting changes
+            for k, v in metrics.items():
+                self.baseline[k] += EXPRESSION_BASELINE_DRIFT * (v - self.baseline[k])
 
-    # Neutral fallback
-    if not active_emotions and 'faceNeutral' in thresholds:
-        add(thresholds['faceNeutral']['display_name'], None)
-
-    return active_emotions
+        ranked = sorted(self.shown.items(), key=lambda item: -item[1])[:2]   # strongest two
+        return smooth_expression_confidence(ranked, self.conf_state) or [(self.neutral_label, None)]
 
 
 def open_camera(index=0):
@@ -369,7 +454,7 @@ def run_recognition_engine(model, trained_labels, gesture_cache, expression_thre
     display_confidence = 0.0
     no_hand_frames = 0
     consecutive_errors = 0
-    expression_state = {}   # smoothed per-label emotion confidence (see smooth_expression_confidence)
+    expression_tracker = ExpressionTracker(expression_thresholds) if expression_thresholds else None
 
     try:
         ui = LiveScreen(window_name)
@@ -451,27 +536,19 @@ def run_recognition_engine(model, trained_labels, gesture_cache, expression_thre
                         display_confidence = float(np.mean(matching_scores)) if matching_scores else frame_confidence
 
                 # Emotion card content: list of (label, confidence) pairs; confidence None = shown in white.
-                if not results.face_landmarks:
-                    expression_state.clear()
-                    expression = [("Face not visible", None)]
-                elif not expression_thresholds:
-                    expression_state.clear()
+                if expression_tracker is None:
                     expression = [("Not configured", None)]
                 else:
-                    active_expressions = detect_expressions(
-                        results, expression_thresholds,
-                        image_size=(frame.shape[1], frame.shape[0])
-                    )
-                    # strongest evidence first (None, i.e. Neutral, sorts last), then show at most two labels
-                    active_expressions.sort(key=lambda item: 2.0 if item[1] is None else -item[1])
-                    expression = smooth_expression_confidence(active_expressions[:2], expression_state) \
-                        or [("Neutral", None)]
+                    expression = expression_tracker.update(
+                        compute_face_metrics(results, image_size=(frame.shape[1], frame.shape[0])))
 
                 shown_confidence = None if current_gesture == WAITING_TEXT else display_confidence
                 cv2.imshow(window_name, ui.render(frame, results, current_gesture, shown_confidence, expression,
                                                  hands_visible=hands_visible))
 
                 key = cv2.waitKey(10) & 0xFF
+                if key in RECALIBRATE_KEYS and expression_tracker is not None:
+                    expression_tracker.recalibrate()   # N: measure your neutral face again
                 if ui.handle_key(key) or is_window_closed(window_name):
                     break
     finally:

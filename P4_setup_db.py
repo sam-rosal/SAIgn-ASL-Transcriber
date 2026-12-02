@@ -13,29 +13,31 @@ FEATURES_DIR = os.path.join(SCRIPT_DIR, 'extracted_features')
 # Bump this whenever the seed values/units below change. A bump overwrites expression_thresholds ONCE;
 # on every other run existing rows (including your hand-tuned values) are preserved.
 # Must match EXPRESSION_SEED_VERSION in P4_run_system.py.
-EXPRESSION_SEED_VERSION = 2
+EXPRESSION_SEED_VERSION = 3
 
-# Thresholds are RATIOS of face size (outer-eye-corner distance), measured in pixels -- see
-# detect_expressions() in P4_run_system.py for the exact metric behind each name.
-# NOTE: these are starting values derived from typical adult face proportions, NOT measured on your
-# webcam. Tune them directly in the expression_thresholds table; re-running setup won't overwrite them.
+# v3: thresholds are CHANGES from YOUR OWN neutral face, which P4_run_system.py measures during the first second
+# or so of recognition (press N to re-measure it). Units: fractions of face size (outer-eye-corner distance,
+# ~9 cm on an adult, so 0.03 is roughly 3 mm). The direction of each change is set in P4_run_system.py
+# (EXPRESSION_RULES). Absolute thresholds (v2) misfired on real faces -- a resting face could read "Confused".
+# Lower a value to make that label trigger more easily, raise it to make it harder. Re-running setup won't
+# overwrite values you change in the expression_thresholds table.
 EXPRESSIONS_SEED = [
-    ('mouthSmileLeft', 'Happy', 0.04),              # corner lift above upper-lip centre  (> thr)
-    ('mouthSmileRight', 'Happy', 0.04),
-    ('browInnerUp', 'Surprised', 0.27),             # inner brow to nose bridge           (> thr)
-    ('browLowerer', 'Angry', 0.22),                 # brow-to-eyelid gap                  (< thr)
-    ('browSquint', 'Confused / Question', 0.19),    # brow-to-eyelid gap, stricter        (< thr)
-    ('mouthFrownLeft', 'Sad / Concerned', 0.06),    # corner drop below upper-lip centre  (> thr)
-    ('mouthFrownRight', 'Sad / Concerned', 0.06),
-    ('noseSneerLeft', 'Disgust', 0.31),             # nose bridge to upper lip            (< thr)
-    ('noseSneerRight', 'Disgust', 0.31),
-    ('jawOpen', 'Shocked / Gasping', 0.20),         # inner-lip gap                       (> thr)
-    ('eyeWideLeft', 'Fearful / Startled', 0.15),    # eyelid opening                      (> thr)
-    ('eyeWideRight', 'Fearful / Startled', 0.15),
-    ('mouthPucker', 'Skeptical / Doubtful', 0.42),  # mouth width                         (< thr)
-    ('eyeSquintLeft', 'Suspicious / Wincing', 0.05),   # eyelid opening                   (< thr)
-    ('eyeSquintRight', 'Suspicious / Wincing', 0.05),
-    ('faceNeutral', 'Neutral', 0.000),
+    ('mouthSmileLeft', 'Happy', 0.035),              # mouth corner rises
+    ('mouthSmileRight', 'Happy', 0.035),
+    ('browInnerUp', 'Surprised', 0.05),              # inner brows rise
+    ('browSquint', 'Confused / Question', 0.05),     # brows lower strongly (furrowed; ASL wh-question marker)
+    ('browLowerer', 'Angry', 0.03),                  # brows lower a little
+    ('mouthFrownLeft', 'Sad / Concerned', 0.03),     # mouth corner drops
+    ('mouthFrownRight', 'Sad / Concerned', 0.03),
+    ('noseSneerLeft', 'Disgust', 0.025),             # nose-to-upper-lip distance shrinks
+    ('noseSneerRight', 'Disgust', 0.025),
+    ('jawOpen', 'Shocked / Gasping', 0.12),          # lips part / jaw drops
+    ('eyeWideLeft', 'Fearful / Startled', 0.035),    # eyes open wider
+    ('eyeWideRight', 'Fearful / Startled', 0.035),
+    ('mouthPucker', 'Skeptical / Doubtful', 0.08),   # mouth narrows
+    ('eyeSquintLeft', 'Suspicious / Wincing', 0.035),   # eyes narrow
+    ('eyeSquintRight', 'Suspicious / Wincing', 0.035),
+    ('faceNeutral', 'Neutral', 0.000),               # shown when nothing else triggers
 ]
 
 
