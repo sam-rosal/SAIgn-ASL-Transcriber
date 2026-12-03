@@ -196,7 +196,7 @@ def place_window(window_name, base_w, base_h):
 # (OpenCV port of the SAIgn notebook's browser UI: same layout, colours and copy)
 # ==============================================================================
 # All colours are BGR tuples. The hex value of the original CSS colour is noted.
-COLOR_YELLOW = (52, 203, 255)        # #ffcb34  brand yellow / borders
+COLOR_YELLOW = (52, 203, 255)        # #ffcb34  SAIgn brand yellow / borders
 COLOR_LIVE = (54, 250, 67)           # #43fa36  LIVE dot
 COLOR_OFFLINE = (160, 145, 139)      # #8b91a0  OFFLINE dot
 COLOR_CARD_BG = (15, 10, 8)          # #080a0f  overlay cards
