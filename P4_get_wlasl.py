@@ -35,6 +35,7 @@ import urllib.request
 from collections import Counter, defaultdict
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# Add this script's folder to Python's search path so 'import P4_get_msasl' works from any folder.
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
@@ -64,6 +65,7 @@ DEAD_LINK_MARKERS = ("http error 404", "http error 410", "http error 403", "unab
                      "name or service not known", "nodename nor servname", "getaddrinfo failed",
                      "unsupported url", "no video formats found", "certificate verify failed")
 
+# The possible decisions for each WLASL clip (these exact texts appear in the report CSV).
 KEEP, EXCLUDED_VALTEST, EXCLUDED_DUP_TRAIN, EXCLUDED_DUP_WLASL, EXCLUDED_SCOPE, EXCLUDED_BAD = (
     "keep", "excluded: same YouTube video as an MS-ASL val/test clip",
     "excluded: duplicate of an MS-ASL train clip", "excluded: duplicate inside WLASL",
@@ -78,6 +80,7 @@ def load_wlasl():
     if not os.path.exists(WLASL_JSON_PATH):
         print(f"[INFO] {os.path.basename(WLASL_JSON_PATH)} not found; downloading it from the WLASL repository...")
         try:
+            # Download to a temporary name first, then rename: a half-finished download never looks like the real file.
             tmp = WLASL_JSON_PATH + '.tmp'
             urllib.request.urlretrieve(WLASL_JSON_URL, tmp)
             os.replace(tmp, WLASL_JSON_PATH)
@@ -97,6 +100,7 @@ def load_msasl_index():
     the set of MS-ASL sign names. Refuses to run without all three files: the overlap check depends on them.
     """
     valtest_videos, train_segments, signs = set(), defaultdict(list), set()
+    # Read the three MS-ASL files (train / val / test) and work out the split from each file's name.
     for path in msasl.JSON_FILES:
         if not os.path.exists(path):
             raise SystemExit(f"[ERROR] {path} is missing. The MS-ASL train/val/test JSON files are needed to "
@@ -109,9 +113,11 @@ def load_msasl_index():
             if not isinstance(entry, dict):
                 continue
             signs.add(msasl.sanitize_label(entry.get('clean_text') or entry.get('text')))
+            # The 11-character YouTube ID identifies the source video, whichever URL format was used.
             yt_id = msasl.get_youtube_id((entry.get('url') or '').strip())
             if not yt_id:
                 continue
+            # Train: remember WHICH part of the video each clip uses. Val/test: block the whole video.
             if split == 'train':
                 start = msasl.parse_timestamp(entry.get('start_time'), 0.0) or 0.0
                 end = msasl.parse_timestamp(entry.get('end_time'), 0.0) or 0.0
@@ -126,6 +132,7 @@ def load_msasl_index():
 # ==============================================================================
 def clip_times(instance):
     """(start, end) seconds of a WLASL instance. frame_start is 1-based; frame_end = -1 means 'to the end'."""
+    # WLASL gives frame numbers; dividing by frames-per-second turns them into seconds.
     fps = float(instance.get('fps') or 25) or 25.0
     start = max(0.0, (int(instance.get('frame_start') or 1) - 1) / fps)
     frame_end = int(instance.get('frame_end') or -1)
@@ -134,7 +141,9 @@ def clip_times(instance):
 
 
 def overlaps(a_start, a_end, b_start, b_end, fraction=OVERLAP_FRACTION):
+    """True if two time ranges share at least `fraction` of the shorter one (e.g. 50%), i.e. they're the same clip."""
     shorter = min(a_end - a_start, b_end - b_start)
+    # length of the shared part (negative = no overlap at all)
     inter = min(a_end, b_end) - max(a_start, b_start)
     return shorter > 0 and inter >= fraction * shorter
 
@@ -142,6 +151,7 @@ def overlaps(a_start, a_end, b_start, b_end, fraction=OVERLAP_FRACTION):
 def classify_instances(wlasl, valtest_videos, train_segments, msasl_signs, local_signs, scope, only_signs=None):
     """Returns a list of dicts (one per WLASL instance) with the decision and the data needed to download it."""
     decisions, seen = [], set()
+    # WLASL's file is a list of signs ('glosses'); each has a list of clips ('instances').
     for gloss_entry in wlasl:
         sign = msasl.sanitize_label(gloss_entry.get('gloss'))
         for inst in gloss_entry.get('instances') or []:
@@ -152,9 +162,12 @@ def classify_instances(wlasl, valtest_videos, train_segments, msasl_signs, local
                 row['start'], row['end'] = clip_times(inst)
             except (TypeError, ValueError):
                 row['start'], row['end'] = 0.0, 0.0
+            # Only YouTube clips can match MS-ASL; dictionary-site clips get no ID.
             yt_id = msasl.get_youtube_id(url) if ('youtube' in url or 'youtu.be' in url) else None
             row['youtube_id'] = yt_id or ''
 
+            # The checks run in this order and the FIRST one that applies decides: outside the chosen signs ->
+            # broken entry -> same video as MS-ASL val/test -> duplicate of an MS-ASL train clip -> duplicate inside WLASL -> keep.
             if only_signs and sign not in only_signs:
                 row['decision'] = EXCLUDED_SCOPE
             elif not only_signs and ((scope == 'local' and sign not in local_signs) or
@@ -167,6 +180,7 @@ def classify_instances(wlasl, valtest_videos, train_segments, msasl_signs, local
             elif yt_id and any(overlaps(row['start'], row['end'], a, b) for a, b in train_segments.get(yt_id, ())):
                 row['decision'] = EXCLUDED_DUP_TRAIN
             else:
+                # Same video + same start/end (to 0.1 s) = the same clip listed twice in WLASL; keep only the first.
                 key = (yt_id or url, round(row['start'], 1), round(row['end'], 1))
                 row['decision'] = EXCLUDED_DUP_WLASL if key in seen else KEEP
                 seen.add(key)
@@ -175,16 +189,19 @@ def classify_instances(wlasl, valtest_videos, train_segments, msasl_signs, local
 
 
 def write_report(decisions):
+    """Writes every decision (except signs you didn't ask for) to wlasl_overlap_report.csv."""
     fields = ['decision', 'sign', 'video_id', 'source', 'wlasl_split', 'youtube_id', 'start', 'end', 'url']
     with open(REPORT_PATH, 'w', newline='', encoding='utf-8') as f:
         writer = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
         writer.writeheader()
         for row in decisions:
             if row['decision'] != EXCLUDED_SCOPE:
+                # times rounded to 2 decimals for readability
                 writer.writerow(dict(row, start=f"{row['start']:.2f}", end=f"{row['end']:.2f}"))
 
 
 def print_summary(decisions):
+    """Prints how many clips got each decision and how many usable clips each sign has."""
     in_scope = [d for d in decisions if d['decision'] != EXCLUDED_SCOPE]
     counts = Counter(d['decision'] for d in in_scope)
     print(f"\n--- WLASL overlap check ({len(in_scope)} clips for the selected signs) ---")
@@ -200,6 +217,7 @@ def print_summary(decisions):
 # MANIFEST (own file, same format as P4_get_msasl.py's)
 # ==============================================================================
 def load_manifest():
+    """Loads the record of which WLASL clips were already downloaded/failed (so re-runs skip them)."""
     if not os.path.exists(MANIFEST_PATH):
         return {}
     try:
@@ -207,16 +225,19 @@ def load_manifest():
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (json.JSONDecodeError, OSError):
+        # Damaged file: keep it as .corrupt (for inspection) and start a fresh record.
         os.replace(MANIFEST_PATH, MANIFEST_PATH + '.corrupt')
         print(f"[WARN] {MANIFEST_PATH} was unreadable; moved aside and starting fresh.")
         return {}
 
 
 def save_manifest(manifest):
+    """Saves the download record safely (written to a temp file first, then swapped in)."""
     msasl._atomic_write_json(MANIFEST_PATH, manifest)
 
 
 def is_dead_link(stderr_text):
+    """True if yt-dlp's error message means the file is permanently gone (not worth retrying)."""
     text = (stderr_text or '').lower()
     return any(marker in text for marker in DEAD_LINK_MARKERS)
 
@@ -225,10 +246,16 @@ def is_dead_link(stderr_text):
 # DOWNLOADING
 # ==============================================================================
 def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=False):
+    """
+    Downloads the clips marked 'keep', up to BATCH_SIZE_CLASSES signs per run.
+    Each clip is cut to its start/end time and saved as <sign>_<n>_train.mp4 (always 'train').
+    """
     ytdlp_cmd = msasl.resolve_ytdlp_command()
     if ytdlp_cmd is None or not msasl.shutil.which("ffmpeg"):
         raise RuntimeError("Both 'yt-dlp' and 'ffmpeg' must be installed and on your PATH (see P4_get_msasl.py).")
 
+    # Group the clips still to do by sign folder (an existing folder's spelling wins, e.g. 'I' vs 'i').
+    # Clips already downloaded, or recorded as dead, are left out.
     manifest = load_manifest()
     existing_folders = msasl.get_existing_folders()
     by_sign = defaultdict(list)
@@ -239,6 +266,7 @@ def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=Fals
             if not msasl.is_clip_handled(folder, os.path.join(msasl.MEDIA_DATASET_DIR, folder), (key,), manifest):
                 by_sign[folder].append((row, key))
 
+    # Optional cap: subtract the WLASL clips this sign already has from the allowance.
     if max_per_sign:
         for folder in list(by_sign):
             done = sum(1 for v in (manifest.get(folder) or {}).values() if msasl.is_downloaded_status(v))
@@ -252,6 +280,7 @@ def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=Fals
     order = sorted(by_sign, key=lambda f: (msasl.count_local_videos(os.path.join(msasl.MEDIA_DATASET_DIR, f)), f))
     batch = order[:BATCH_SIZE_CLASSES]
 
+    # Only YouTube needs cookies and the pre-flight test; dictionary sites don't.
     have_cookies = bool(msasl.get_cookie_args())
     needs_youtube = any(row['youtube_id'] for f in batch for row, _ in by_sign[f])
     if needs_youtube:
@@ -261,6 +290,7 @@ def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=Fals
             return
 
     print(f"\n--- Downloading WLASL clips for {len(batch)} sign(s) ({len(order) - len(batch)} more in later runs) ---")
+    # streak = recent temporary failures in a row (a sign of a network problem rather than bad links).
     streak, last_was_youtube, stop = [], None, False
     for c_idx, folder in enumerate(batch, 1):
         label_dir = os.path.join(msasl.MEDIA_DATASET_DIR, folder)
@@ -272,6 +302,7 @@ def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=Fals
               f"({msasl.count_local_videos(label_dir)} on disk)")
 
         for row, key in by_sign[folder]:
+            # Pause between downloads so the sites don't block us (longer for YouTube).
             if last_was_youtube is not None:
                 delay = msasl.DOWNLOAD_DELAY_RANGE_SEC if last_was_youtube else NON_YOUTUBE_DELAY_SEC
                 if delay[1] > 0:
@@ -280,9 +311,11 @@ def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=Fals
             status, detail, stderr_text = msasl.download_clip(
                 ytdlp_cmd, row['url'], row['start'], row['end'], os.path.join(label_dir, file_name))
             last_was_youtube = bool(row['youtube_id'])
+            # A 'temporary' failure on a dictionary site that really means 'page gone' is treated as permanent.
             if status == msasl.DL_TRANSIENT and not row['youtube_id'] and is_dead_link(stderr_text + detail):
                 status = msasl.DL_PERMANENT
 
+            # Record the result for this clip: downloaded / permanently unavailable / retry later / blocked.
             if status == msasl.DL_OK:
                 manifest[folder][key] = file_name
                 next_num += 1
@@ -311,6 +344,7 @@ def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=Fals
                 for hint in msasl.diagnose_failure(stderr_text, have_cookies):
                     print(f"  -> {hint}")
                 stop = True
+            # Saved after EVERY clip, so stopping the script (Ctrl+C) loses nothing.
             save_manifest(manifest)
             if stop:
                 break
@@ -331,6 +365,7 @@ def download_wlasl(decisions, max_per_sign=MAX_NEW_PER_SIGN, skip_preflight=Fals
 # ENTRY POINT
 # ==============================================================================
 def parse_args(argv=None):
+    """Reads the command-line options (run 'python P4_get_wlasl.py --help' to see them)."""
     parser = argparse.ArgumentParser(description="Add WLASL clips as extra TRAINING data, without overlapping "
                                                  "MS-ASL validation/test.")
     parser.add_argument("--report-only", action="store_true", help="check overlaps and write the report only")
@@ -347,7 +382,9 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    """Load both datasets -> decide clip by clip -> write the report -> download (unless --report-only)."""
     args = parse_args(argv)
+    # Apply the cookie / retry options using P4_get_msasl.py's code.
     msasl.apply_cli_overrides(args)
 
     wlasl = load_wlasl()

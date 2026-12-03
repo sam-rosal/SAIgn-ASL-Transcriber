@@ -1,3 +1,24 @@
+"""
+P4_get_msasl.py -- downloads the MS-ASL sign clips from YouTube into media_dataset/<sign>/.
+
+MS-ASL (Microsoft's American Sign Language dataset) is only a list of YouTube videos plus the start/end time of
+each sign, so the clips have to be fetched one by one. This script:
+  1. reads MSASL_train.json / MSASL_val.json / MSASL_test.json (they must sit next to this script),
+  2. keeps signs that can reach at least MIN_VIDEOS_PER_CLASS clips; signs in priority_signs.txt go first,
+  3. downloads up to BATCH_SIZE_CLASSES signs per run with yt-dlp (+ ffmpeg to cut out just the sign),
+     saving each clip as <sign>_<number>_<train|val|test>.mp4 so every later script knows its split,
+  4. records every attempt in media_dataset/.msasl_download_manifest.json, so a re-run continues where the
+     last one stopped and never downloads the same clip twice,
+  5. stores each clip's signer box in media_dataset/.msasl_boxes.json (P4_extract_features.py crops to it).
+
+YouTube often requires a signed-in session: see the cookie notes under CONFIGURATION below.
+Needs: yt-dlp (pip install yt-dlp) and ffmpeg installed on your computer.
+
+Run:  python P4_get_msasl.py                (next batch of signs; run it again for the batch after)
+      python P4_get_msasl.py --help         (all options: --browser, --cookies-file, --boxes-only, ...)
+"""
+# All standard-library modules: argparse reads command-line options, subprocess runs yt-dlp,
+# tempfile/shutil/glob handle temporary download folders, sqlite3 reads the project database.
 import argparse
 import glob
 import json
@@ -31,6 +52,7 @@ JSON_FILES = [
     os.path.join(SCRIPT_DIR, 'MSASL_test.json')
 ]
 
+# Signs that can't reach this many clips in total (on disk + still downloadable) are skipped entirely.
 MIN_VIDEOS_PER_CLASS = 15
 BATCH_SIZE_CLASSES = 20  # Process _ signs classes per execution run (up to developer discretion; smaller batches are safer for flaky networks or throttled YouTube access)
 VALID_VIDEO_EXTS = ('.mp4', '.avi', '.mov', '.mkv')
@@ -102,6 +124,7 @@ JS_RUNTIME_WARNING_MARKER = "no supported javascript runtime"
 ALREADY_ON_DISK = "already on disk"
 NO_NETWORK_DETAILS = (ALREADY_ON_DISK, "invalid url or time range")
 
+# The four possible outcomes of one download: worked / gone for good / try again later / YouTube is blocking us.
 DL_OK, DL_PERMANENT, DL_TRANSIENT, DL_BLOCKED = "ok", "permanent", "transient", "blocked"
 
 # Used strictly to auto-create priority_signs.txt on first run if the file does not exist
@@ -140,6 +163,7 @@ DEFAULT_PRIORITY_VOCAB = {
 # ==============================================================================
 def sanitize_label(text):
     """Normalizes sign text into a safe snake_case folder/file identifier."""
+    # e.g. 'Thank You' -> 'thank_you'; characters that aren't allowed in Windows/Mac file names become '_'.
     cleaned = (text or "").strip().lower().replace(" ", "_")
     return re.sub(r'[\\/:*?"<>|%]+', '_', cleaned)
 
@@ -181,12 +205,14 @@ def load_priority_map(file_path=PRIORITY_FILE_PATH):
     priority_map = {}
     with open(file_path, 'r', encoding='utf-8') as f:
         for raw_line in f:
+            # Ignore everything after '#' (comments) and blank lines.
             clean_line = raw_line.split('#', 1)[0].strip()
             if not clean_line:
                 continue
 
             normalized = sanitize_label(clean_line)
             if normalized and normalized not in priority_map:
+                # rank = position in the file (0 = first = downloaded first)
                 priority_map[normalized] = len(priority_map)
 
     return priority_map
@@ -199,6 +225,7 @@ def get_youtube_id(url):
     """
     if not isinstance(url, str) or not url:
         return None
+    # Find 11 ID characters that come right after 'v=' or a '/' and are followed by '&', '#', '?', '/' or the end.
     match = re.search(r"(?:v=|\/)([0-9A-Za-z_-]{11})(?:[&#?/]|$)", url)
     return match.group(1) if match else None
 
@@ -217,6 +244,7 @@ def get_clip_keys(entry):
 
     yt_id = get_youtube_id(url)
     if yt_id:
+        # e.g. 'dQw4w9WgXcQ_12.5_14.2_train' -- uniquely names this clip in the manifest.
         primary = f"{yt_id}_{round(start_time, 3)}_{round(end_time, 3)}_{split_tag}"
         if start_time.is_integer() and end_time.is_integer():
             legacy = f"{yt_id}_{int(start_time)}_{int(end_time)}"
@@ -253,6 +281,7 @@ def load_download_manifest():
 def save_download_manifest(manifest):
     """Atomically persists the manifest (temp file + os.replace) so an interruption can't corrupt it."""
     os.makedirs(MEDIA_DATASET_DIR, exist_ok=True)
+    # Same safe-save idea: temp file in the same folder, then os.replace swaps it in one step.
     fd, tmp_path = tempfile.mkstemp(dir=MEDIA_DATASET_DIR, suffix='.manifest.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -267,6 +296,7 @@ def save_download_manifest(manifest):
 
 
 def _atomic_write_json(path, data):
+    """Saves data as a JSON file safely: writes a temp file first, then swaps it in (never half-written)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), suffix='.json.tmp')
     try:
@@ -295,6 +325,7 @@ def normalize_box(raw_box):
 
 
 def load_box_index():
+    """Loads the '<sign folder>/<file>' -> signer box record ({} if it doesn't exist or can't be read)."""
     if not os.path.exists(BOX_INDEX_PATH):
         return {}
     try:
@@ -306,10 +337,12 @@ def load_box_index():
 
 
 def save_box_index(box_index):
+    """Saves the signer box record safely."""
     _atomic_write_json(BOX_INDEX_PATH, box_index)
 
 
 def is_downloaded_status(status):
+    """True if a manifest value is a file name (= downloaded), not a 'failed' or 'retry' marker."""
     return isinstance(status, str) and status != FAILED_MARKER and not status.startswith(RETRY_PREFIX)
 
 
@@ -328,6 +361,7 @@ def sync_box_index(class_to_entries, manifest):
             box = normalize_box(entry.get('box'))
             if box is None:
                 continue
+            # Find this clip in the manifest; if it was downloaded, remember its box under its file name.
             for key in get_clip_keys(entry):
                 status = folder_manifest.get(key)
                 if is_downloaded_status(status):
@@ -363,6 +397,8 @@ def is_clip_handled(folder_name, folder_path, clip_keys, manifest, retry_failed=
     if not isinstance(folder_manifest, dict):
         return False
 
+    # A clip counts as 'handled' (skip it) if: it's marked permanently failed, OR it has used up its
+    # retries, OR its file exists and isn't empty. --retry-failed turns off the first two.
     for key in clip_keys:
         status = folder_manifest.get(key)
         if not status or not isinstance(status, str):
@@ -412,6 +448,7 @@ def load_db_split_tags():
             et = parse_timestamp(end_time, 0.0)
             if st is None or et is None:
                 continue
+            # Rounded so tiny decimal differences between the JSON and the database still match.
             key = (norm_text, (url or '').strip(), round(st, 3), round(et, 3))
             tag_lookup[key] = (split or 'train').strip().lower()
     except sqlite3.Error:
@@ -430,6 +467,7 @@ def get_existing_folders():
         for folder in os.listdir(MEDIA_DATASET_DIR):
             folder_path = os.path.join(MEDIA_DATASET_DIR, folder)
             if os.path.isdir(folder_path) and not folder.startswith('.'):
+                # normalised name -> real folder name, so 'Hello' and 'hello' are treated as the same sign
                 folder_map[sanitize_label(folder)] = folder
     return folder_map
 
@@ -455,6 +493,8 @@ def get_next_video_number(folder_path, sign_name):
     if not os.path.exists(folder_path):
         return 1
 
+    # Matches '<sign>_<number>_<anything>' and captures the number. The next number is 1 above the highest
+    # number used (or above the file count, whichever is larger), so an existing file is never overwritten.
     pattern = re.compile(rf"^{re.escape(sign_name)}_(\d+)_[^.]+", re.IGNORECASE)
     max_num = 0
     total_videos = 0
@@ -480,6 +520,7 @@ def load_and_filter_metadata(priority_map, min_samples=3):
     class_to_entries = defaultdict(list)
     total_entries = 0
 
+    # Read every MS-ASL entry from the three files and group them by sign folder.
     for json_path in JSON_FILES:
         if not os.path.exists(json_path):
             print(f"[WARN] Partition metadata file not found: {json_path}. Skipping...")
@@ -523,9 +564,11 @@ def load_and_filter_metadata(priority_map, min_samples=3):
             if start_time is None or end_time is None or end_time <= start_time:
                 continue
 
+            # The split stored in the database wins; otherwise use the split of the file it came from.
             db_key = (raw_text, url, round(start_time, 3), round(end_time, 3))
             entry['split'] = db_tags.get(db_key, file_split)
 
+            # Use the existing folder's exact spelling if there is one.
             target_folder_name = existing_folders.get(raw_text, raw_text)
             entry['target_folder'] = target_folder_name
 
@@ -534,6 +577,7 @@ def load_and_filter_metadata(priority_map, min_samples=3):
 
     print(f"Total video metadata entries parsed across JSON splits: {total_entries}")
 
+    # Back-fill signer boxes for clips downloaded before boxes were recorded.
     box_index, added = sync_box_index(class_to_entries, manifest)
     if added:
         print(f"[INFO] Recorded signer bounding boxes for {added} already-downloaded clip(s) "
@@ -559,6 +603,7 @@ def load_and_filter_metadata(priority_map, min_samples=3):
 
         total_potential = existing_count + len(seen_pending_keys)
 
+        # Keep the sign only if 'already on disk + still downloadable' reaches the minimum.
         if total_potential >= min_samples:
             valid_dataset[folder_name] = entries
         else:
@@ -577,6 +622,8 @@ def load_and_filter_metadata(priority_map, min_samples=3):
 # ==============================================================================
 def resolve_ytdlp_command():
     """Returns the argv prefix for yt-dlp (PATH executable, or `python -m yt_dlp`), or None if unavailable."""
+    # shutil.which = 'is this program installed and on the PATH?'. If not, try the pip-installed
+    # Python module instead (python -m yt_dlp).
     if shutil.which("yt-dlp"):
         return ["yt-dlp"]
     try:
@@ -599,6 +646,10 @@ def summarize_error(stderr_text):
 
 
 def classify_failure(stderr_text, have_cookies=True):
+    """
+    Decides what a yt-dlp error message means by looking for known phrases:
+    DL_BLOCKED (stop the run), DL_PERMANENT (clip is gone) or DL_TRANSIENT (try again on a later run).
+    """
     text = (stderr_text or "").lower()
     if any(marker in text for marker in COOKIE_PROBLEM_MARKERS):
         return DL_BLOCKED
@@ -625,6 +676,7 @@ def get_cookie_args():
 
 
 def describe_cookie_source():
+    """One-line description of which cookies will be used (printed at startup)."""
     args = get_cookie_args()
     if not args:
         return "none (guest session)"
@@ -731,8 +783,10 @@ def download_clip(ytdlp_cmd, url, start_time, end_time, output_path):
     # folder) is necessarily stale -- a live run never leaves one behind past a single
     # synchronous call to this function -- so clear any before starting a fresh one.
     for stale in glob.glob(os.path.join(glob.escape(label_dir), '.dl_staging_*')):
+    # glob.escape stops special characters in the folder name from being read as wildcards.
         shutil.rmtree(stale, ignore_errors=True)
 
+    # Hidden temporary folder for this one download (deleted at the end, whatever happens).
     staging_dir = tempfile.mkdtemp(dir=label_dir, prefix='.dl_staging_')
     try:
         cookie_args = get_cookie_args()
@@ -740,9 +794,11 @@ def download_clip(ytdlp_cmd, url, start_time, end_time, output_path):
         cmd = ytdlp_cmd + [
             "--quiet",
             "--no-playlist",
+            # 720p MP4 at most: enough detail for hand tracking, faster to download and process.
             "--format", "best[ext=mp4][height<=720]/bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4]/best",
             "--merge-output-format", "mp4",
             "--external-downloader", "ffmpeg",
+            # ffmpeg downloads only the part from start_time to end_time (the sign), not the whole video.
             "--external-downloader-args", f"ffmpeg_i:-ss {start_time} -to {end_time}",
             # %(ext)s as the LAST path component, nothing after it -- yt-dlp's documented safe
             # form, so its post-merge extension-correction logic has nothing ambiguous to collide
@@ -764,6 +820,7 @@ def download_clip(ytdlp_cmd, url, start_time, end_time, output_path):
         except OSError as exc:
             return DL_TRANSIENT, f"could not launch yt-dlp: {exc}", ""
 
+        # Find the file yt-dlp produced, ignoring its unfinished/helper files.
         junk_suffixes = ('.part', '.ytdl', '.aria2', '.temp')
         produced = [
             p for p in glob.glob(os.path.join(glob.escape(staging_dir), 'clip.*'))
@@ -779,6 +836,7 @@ def download_clip(ytdlp_cmd, url, start_time, end_time, output_path):
             detail = "yt-dlp reported success (exit code 0) but produced no single matching output file"
         else:
             detail = summarize_error(stderr_text) or f"exit code {result.returncode}"
+        # Failed: work out why from the error text.
         return classify_failure(stderr_text, bool(cookie_args)), detail, stderr_text
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
@@ -792,6 +850,7 @@ def run_preflight(ytdlp_cmd):
     print("Running pre-flight check against YouTube...")
     cookie_args = get_cookie_args()
     cmd = ytdlp_cmd + [
+        # --simulate = only fetch the video's info, download nothing.
         "--simulate", "--no-playlist", "--print", "id",
         *get_js_runtime_args(ytdlp_cmd), *cookie_args, "--", PREFLIGHT_URL
     ]
@@ -846,6 +905,7 @@ def fetch_msasl_dataset(skip_preflight=False):
     priority_map = load_priority_map(PRIORITY_FILE_PATH)
     print(f"Loaded {len(priority_map)} priority signs from {os.path.basename(PRIORITY_FILE_PATH)}.")
 
+    # All signs that can reach MIN_VIDEOS_PER_CLASS clips, with their MS-ASL entries.
     valid_dataset = load_and_filter_metadata(priority_map, min_samples=MIN_VIDEOS_PER_CLASS)
 
     if not valid_dataset:
@@ -856,6 +916,7 @@ def fetch_msasl_dataset(skip_preflight=False):
     box_index = load_box_index()
     fallback_rank = len(priority_map)
 
+    # For each sign: the clips that still need downloading (each clip only once).
     classes_with_pending = []
     for folder_name, entries in valid_dataset.items():
         label_dir = os.path.join(MEDIA_DATASET_DIR, folder_name)
@@ -900,6 +961,7 @@ def fetch_msasl_dataset(skip_preflight=False):
         )
     )
 
+    # Only the first BATCH_SIZE_CLASSES signs this run; the rest are done by later runs.
     batch_classes = classes_with_pending[:BATCH_SIZE_CLASSES]
     pending_priority_total = sum(1 for x in classes_with_pending if x['is_priority'])
 
@@ -909,6 +971,7 @@ def fetch_msasl_dataset(skip_preflight=False):
 
     blocked = False
     stop_message = ""
+    # transient_streak / did_network_call: used to detect network trouble and to skip the pause before the first download.
     transient_streak = []      # (folder, clip_key, previous manifest value) for failures in a row
     did_network_call = False
 
@@ -934,6 +997,7 @@ def fetch_msasl_dataset(skip_preflight=False):
             end_time = parse_timestamp(entry.get('end_time'), 0.0) or 0.0
             tag = (entry.get('split') or 'train').strip().lower()
 
+            # e.g. 'hello_7_val.mp4' -- the split in the name is how every later script knows where the clip belongs.
             file_name = f"{folder_name}_{next_num}_{tag}.mp4"
             output_path = os.path.join(label_dir, file_name)
 
@@ -941,9 +1005,11 @@ def fetch_msasl_dataset(skip_preflight=False):
                 time.sleep(random.uniform(*DOWNLOAD_DELAY_RANGE_SEC))  # be polite: avoids rate limits
 
             status, detail, stderr_text = download_clip(ytdlp_cmd, url, start_time, end_time, output_path)
+            # Only pause before the next clip if this one actually contacted YouTube.
             if detail not in NO_NETWORK_DETAILS:
                 did_network_call = True
 
+            # Record the outcome: success -> file name (+ signer box); gone -> FAILED; temporary -> retry count.
             if status == DL_OK:
                 manifest[folder_name][clip_key] = file_name
                 box = normalize_box(entry.get('box'))
@@ -1003,6 +1069,7 @@ def fetch_msasl_dataset(skip_preflight=False):
 
     save_download_manifest(manifest)
 
+    # Tell the user what's left for the next run.
     remaining_classes = len(classes_with_pending) - len(batch_classes)
     remaining_priority = sum(1 for x in classes_with_pending[BATCH_SIZE_CLASSES:] if x['is_priority'])
     print("--- Batch Execution Summary ---")
@@ -1030,6 +1097,7 @@ def reset_transient_retries():
     cleared = 0
     for clips in manifest.values():
         if isinstance(clips, dict):
+            # (a list is made first because you can't delete from a dictionary while looping over it)
             for key in [k for k, v in clips.items() if isinstance(v, str) and v.startswith(RETRY_PREFIX)]:
                 del clips[key]
                 cleared += 1
@@ -1039,6 +1107,7 @@ def reset_transient_retries():
 
 
 def parse_args(argv=None):
+    """Reads the command-line options (run 'python P4_get_msasl.py --help' to see them)."""
     parser = argparse.ArgumentParser(description="Download MS-ASL sign clips from YouTube (in batches).")
     parser.add_argument("--browser", metavar="NAME[:PROFILE]",
                         help="read cookies from this browser (firefox, chrome, edge, brave, safari); overrides cookies.txt")
@@ -1055,6 +1124,10 @@ def parse_args(argv=None):
 
 
 def apply_cli_overrides(args):
+    """
+    Applies the command-line options to the settings above. Also used by P4_get_wlasl.py.
+    'global' lets this function change the module-level settings instead of creating local copies.
+    """
     global COOKIES_FROM_BROWSER, COOKIES_FILE_PATH, NO_COOKIES, RETRY_FAILED
     if args.retry_failed:
         RETRY_FAILED = True
@@ -1070,6 +1143,7 @@ def apply_cli_overrides(args):
 
 
 if __name__ == "__main__":
+    # Read the options; --boxes-only and --reset-retries are quick maintenance jobs, otherwise download the next batch.
     cli_args = parse_args()
     apply_cli_overrides(cli_args)
     if cli_args.boxes_only:

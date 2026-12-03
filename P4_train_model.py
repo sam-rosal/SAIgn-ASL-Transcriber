@@ -1,3 +1,20 @@
+"""
+P4_train_model.py -- trains the sign-recognition neural network and saves it as asl_model.keras.
+
+Steps:
+  1. Makes sure every video has its features extracted (calls P4_extract_features.py; new videos only).
+  2. Loads the train and validation clips listed in saign_vision.db (the test clips are kept for P4_benchmark.py).
+  3. Leaves out signs with too few training clips (MIN_TRAIN_CLIPS_PER_CLASS).
+  4. Builds the model: two LSTM layers (they read the 30 frames in order and learn motion), an attention layer
+     (lets the model focus on the most informative frames), then a small classifier that outputs one
+     probability per sign.
+  5. Trains it on randomly varied copies of the training clips (mirror, tilt, speed, body proportions, jitter)
+     so it learns the SIGN rather than memorising the few people in the training videos. Training stops on its
+     own once validation results stop improving, and the best version is kept.
+  6. Saves asl_model.keras plus classes.json (the sign names in the model's output order).
+
+Run:  python P4_train_model.py   (then P4_benchmark.py to measure it, P4_run_system.py to use it live)
+"""
 import json
 import math
 import os
@@ -5,6 +22,7 @@ import sqlite3
 import sys
 from collections import Counter
 import numpy as np
+# Keras builds and trains the neural network; scikit-learn's LabelEncoder turns sign names into numbers.
 
 # --- Model Training & Preprocessing Imports ---
 from keras.models import Model
@@ -16,6 +34,7 @@ from keras.regularizers import l2
 from keras.utils import to_categorical
 from sklearn.preprocessing import LabelEncoder
 
+# The class we inherit from to feed batches to Keras is called PyDataset in Keras 3 and Sequence in older versions.
 try:  # Keras 3
     from keras.utils import PyDataset as _BatchSource
 except ImportError:  # Keras 2 / tf.keras
@@ -50,6 +69,8 @@ CLASSES_PATH = os.path.join(SCRIPT_DIR, 'classes.json')
 # memorise them, and they drag accuracy on every other sign down. Download more clips for them (the list is
 # printed) or set this to 1 to train on everything.
 MIN_TRAIN_CLIPS_PER_CLASS = 5
+# BATCH_SIZE: clips per training step. MAX_EPOCHS: upper limit on passes over the data (early stopping
+# usually ends sooner). EARLY_STOP_PATIENCE: epochs without improvement before stopping. SEED: makes runs repeatable.
 BATCH_SIZE = 32
 MAX_EPOCHS = 200
 EARLY_STOP_PATIENCE = 25
@@ -90,6 +111,7 @@ def resolve_npy_path(npy_path):
 
 
 def load_split_data(split_name, db_path=DB_PATH):
+    """Returns [(feature file path, sign name), ...] for every clip of one split ('train', 'val' or 'test')."""
     if not os.path.exists(db_path):
         return []
     conn = sqlite3.connect(db_path, timeout=30.0)
@@ -111,6 +133,7 @@ def prepare_tensors(data_list, expected_shape=(TARGET_FRAMES, FEATURE_DIM)):
     skipped = 0
     shape_mismatches = 0
 
+    # Load each clip's (30, 154) feature file; anything missing, unreadable or the wrong shape is skipped and counted.
     for raw_npy_path, label in data_list:
         npy_path = resolve_npy_path(raw_npy_path)
         if not npy_path:
@@ -144,6 +167,7 @@ def prepare_tensors(data_list, expected_shape=(TARGET_FRAMES, FEATURE_DIM)):
     if not X:
         return np.empty((0, *expected_shape), dtype=np.float32), np.array([], dtype=str)
 
+    # X: shape (clips, 30, 154) -- the inputs.  y: the matching sign names.
     return np.array(X, dtype=np.float32), np.array(y)
 
 
@@ -153,6 +177,7 @@ def stretch_proportions(seq, rng):
     by separate random factors. Presence flags and missing (all-zero) parts are left untouched.
     """
     out = np.array(seq, dtype=np.float32, copy=True)
+    # Pick random stretch factors: separate x and y for the body, and for the hands.
     bx, by = rng.uniform(*AUG_BODY_STRETCH, size=2)
     hx, hy = rng.uniform(*AUG_HAND_STRETCH, size=2)
     out[:, 0:BODY_DIM:2] *= bx                       # body points are (x, y) pairs
@@ -168,19 +193,25 @@ def stretch_proportions(seq, rng):
 def augment_sequence(seq, rng):
     """One random, realistic variation of a (TARGET_FRAMES, FEATURE_DIM) training clip."""
     out = seq
+    # rng = random number generator. Each step below applies one random change:
+    # 1) sometimes mirror the clip (left-handed version)
     if rng.random() < AUG_MIRROR_PROB:
         out = mirror_sequence(out)
 
+    # 2) keep a random 80-100% slice of the clip and stretch it back to full length (faster/slower signing)
     keep = rng.uniform(AUG_TIME_CROP_MIN, 1.0)
     if keep < 0.999:
         length = max(2, int(round(len(out) * keep)))
         start = int(rng.integers(0, len(out) - length + 1))
         out = resample_sequence(out[start:start + length], target_frames=len(seq))
 
+    # 3) small random tilt and size change, then 4) different body/hand proportions
     out = transform_sequence(out, scale=rng.uniform(*AUG_SCALE_RANGE),
                              angle_deg=rng.uniform(-AUG_ROTATE_DEG, AUG_ROTATE_DEG))
     out = stretch_proportions(out, rng)
 
+    # 5) tiny random jitter -- but only where something was detected. The mask is True for present parts,
+    # so missing hands stay exactly 0 and the presence flags stay exactly 0/1.
     if AUG_NOISE_STD > 0:
         noise = rng.normal(0.0, AUG_NOISE_STD, size=out.shape).astype(np.float32)
         mask = np.zeros(out.shape, dtype=bool)
@@ -196,6 +227,7 @@ class AugmentedBatches(_BatchSource):
     """Shuffled training batches with fresh random augmentation every epoch."""
 
     def __init__(self, X, y, batch_size=BATCH_SIZE, seed=SEED, **kwargs):
+        """Stores the clips and labels and makes the first random order to visit them in."""
         try:
             super().__init__(**kwargs)
         except TypeError:  # very old keras.utils.Sequence takes no arguments
@@ -205,19 +237,25 @@ class AugmentedBatches(_BatchSource):
         self.order = self.rng.permutation(len(X))
 
     def __len__(self):
+        """Number of batches per epoch (rounded up so the last, smaller batch is included)."""
         return math.ceil(len(self.X) / self.batch_size)
 
     def __getitem__(self, index):
+        """Builds batch number `index`: picks its clips and gives each a fresh random augmentation."""
+        # e.g. batch 2 with batch_size 32 = clips 64..95 of the shuffled order
         ids = self.order[index * self.batch_size:(index + 1) * self.batch_size]
         batch_x = np.stack([augment_sequence(self.X[i], self.rng) for i in ids])
         return batch_x, self.y[ids]
 
     def on_epoch_end(self):
+        """Keras calls this after every epoch: reshuffle so batches differ each time."""
         self.order = self.rng.permutation(len(self.X))
 
 
 def build_model(sequence_length, feature_dim, num_classes):
     """LSTM + temporal self-attention classifier, with dropout/normalisation sized for a small dataset."""
+    # Input: 30 frames x 154 numbers. Dropout randomly switches off 30-40% of values while training,
+    # which forces the network not to depend on any single detail (a standard cure for memorising).
     inputs = Input(shape=(sequence_length, feature_dim))
 
     # Recurrent layers retain the full temporal sequence (return_sequences=True)
@@ -227,6 +265,7 @@ def build_model(sequence_length, feature_dim, num_classes):
     x = Dropout(0.3)(x)
 
     # Self-attention weights the key frames of the sign across the window
+    # Query and value are the same sequence, so every frame 'looks at' every other frame.
     x = Attention()([x, x])
     x = LayerNormalization()(x)
 
@@ -235,9 +274,11 @@ def build_model(sequence_length, feature_dim, num_classes):
     x = Dropout(0.4)(x)
     x = Dense(64, activation='relu', kernel_regularizer=l2(L2_WEIGHT_DECAY))(x)
     x = Dropout(0.3)(x)
+    # softmax: one probability per sign, all adding up to 1. The highest one is the prediction.
     outputs = Dense(num_classes, activation='softmax', kernel_regularizer=l2(L2_WEIGHT_DECAY))(x)
 
     model = Model(inputs=inputs, outputs=outputs)
+    # Adam adjusts the weights; categorical cross-entropy measures how wrong the probabilities were.
     model.compile(optimizer=Adam(learning_rate=LEARNING_RATE), loss='categorical_crossentropy',
                   metrics=['categorical_accuracy'])
     return model
@@ -254,6 +295,7 @@ def drop_rare_classes(X, y, min_clips):
 
 
 def print_dataset_summary(y_train_str, dropped):
+    """Prints which signs were left out and how many training clips the remaining signs have."""
     counts = Counter(y_train_str.tolist())
     if dropped:
         names = ", ".join(f"{k} ({v})" for k, v in sorted(dropped.items(), key=lambda kv: kv[1]))
@@ -261,6 +303,7 @@ def print_dataset_summary(y_train_str, dropped):
               f"(clip count in brackets): {names[:600]}{' ...' if len(names) > 600 else ''}")
     if not counts:
         return
+    # Smallest, middle (median) and largest number of clips per sign.
     per_class = sorted(counts.values())
     print(f"Signs trained: {len(counts)} | training clips per sign: min {per_class[0]}, "
           f"median {per_class[len(per_class) // 2]}, max {per_class[-1]}")
@@ -293,6 +336,7 @@ def save_model_and_classes(model, class_list):
 
 
 def main():
+    """Runs the whole training process: extract -> load -> filter -> build -> train -> report -> save."""
     try:  # reproducible weight init / shuffling where supported
         from keras.utils import set_random_seed
         set_random_seed(SEED)
@@ -339,6 +383,8 @@ def main():
         )
 
     # Step 4: One-Hot Encode Trained String Labels
+    # Sign names -> numbers (alphabetical: 0, 1, 2, ...) -> 'one-hot' rows such as [0, 0, 1, 0, ...],
+    # the format the softmax output is compared against.
     label_encoder = LabelEncoder()
     label_encoder.fit(y_train_str)
     train_label_set = set(label_encoder.classes_.tolist())
@@ -350,6 +396,7 @@ def main():
     y_train = to_categorical(label_encoder.transform(y_train_str), num_classes=num_classes)
 
     if len(X_val) > 0:
+        # The model can't predict a sign it never trained on, so such validation clips are removed.
         known_val_mask = np.array([lbl in train_label_set for lbl in y_val_str], dtype=bool)
         unseen_val_labels = sorted(set(y_val_str[~known_val_mask].tolist()))
         if unseen_val_labels:
@@ -367,6 +414,7 @@ def main():
         monitor_metric = 'val_loss'
     else:
         print("[WARN] No valid validation tensors matching trained classes found. Monitoring training 'loss'.")
+        # Without validation clips we can only watch the training loss.
         validation_tuple = None
         monitor_metric = 'loss'
 
@@ -379,7 +427,9 @@ def main():
 
     # Step 6: Callbacks -- stop when validation stops improving, and lower the learning rate on plateaus
     callbacks = [
+        # Stop after EARLY_STOP_PATIENCE epochs without improvement and roll back to the best epoch's weights.
         EarlyStopping(monitor=monitor_metric, patience=EARLY_STOP_PATIENCE, restore_best_weights=True, verbose=1),
+        # After 8 epochs without improvement, halve the learning rate (smaller, more careful steps).
         ReduceLROnPlateau(monitor=monitor_metric, factor=0.5, patience=8, min_lr=1e-5, verbose=1),
     ]
 
@@ -407,6 +457,7 @@ def main():
 
     # Step 7b (optional): retrain on train + validation for the best epoch count found above
     if FINAL_FIT_ON_TRAIN_AND_VAL and has_validation:
+        # The epoch with the lowest validation loss (+1 because epochs are counted from 1).
         val_losses = history.history.get('val_loss') or []
         best_epochs = int(np.argmin(val_losses)) + 1 if val_losses else None
         if best_epochs:
@@ -418,6 +469,7 @@ def main():
                 set_random_seed(SEED)
             except Exception:
                 pass
+            # Brand-new, untrained model, trained for exactly that many epochs on train + validation together.
             model = build_model(sequence_length, feature_dim, num_classes)
             model.fit(
                 AugmentedBatches(X_all, y_all, batch_size=BATCH_SIZE, seed=SEED),
@@ -427,6 +479,7 @@ def main():
 
 
     # Step 8: Save Model & Frozen Class Index Mapping (atomically)
+    # classes.json stores the sign names in the same order as the model's outputs.
     save_model_and_classes(model, label_encoder.classes_.tolist())
 
     print(f"\nModel successfully saved to {MODEL_PATH}")

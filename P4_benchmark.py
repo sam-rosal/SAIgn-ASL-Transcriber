@@ -1,10 +1,26 @@
+"""
+P4_benchmark.py -- measures how accurate the trained model is, sign by sign.
+
+It loads asl_model.keras, runs it on every clip of one split and prints a report:
+  [1] Validation split -- use this as often as you like while improving the model.
+  [2] Test split       -- the final, untouched exam. Run it once at the end; if you keep tuning the model
+                          to score well on the test set, that score stops being an honest measure.
+For each sign it prints precision (how often a prediction of that sign was right), recall (how many of that
+sign's clips were recognised) and F1 (a mix of both), then saves a confusion-matrix picture
+(confusion_matrix_val.png / confusion_matrix_test.png): rows are the real sign, columns the model's guess,
+so everything off the diagonal is a mix-up between two signs.
+
+Run:  python P4_benchmark.py   (it asks which split to use)
+"""
 import json
 import os
 import sqlite3
 import numpy as np
+# matplotlib + seaborn draw the confusion-matrix heat map; scikit-learn computes the accuracy scores.
 import matplotlib.pyplot as plt
 import seaborn as sns
 try:
+    # Standalone Keras first; older setups only have the copy bundled inside TensorFlow.
     from keras.models import load_model
 except ImportError:  # TensorFlow-bundled Keras fallback
     from tensorflow.keras.models import load_model
@@ -81,6 +97,7 @@ def prepare_tensors(data_list, expected_shape, class_to_idx):
     skipped = 0
 
     for raw_npy_path, label in data_list:
+        # A sign the model was never trained on (e.g. left out for having too few clips) can't be scored.
         if label not in class_to_idx:
             print(f"[WARN] Label '{label}' is not in trained classes.json. Skipping...")
             skipped += 1
@@ -103,6 +120,7 @@ def prepare_tensors(data_list, expected_shape, class_to_idx):
             skipped += 1
             continue
 
+        # Replace any invalid numbers (NaN/infinity) with 0 so one bad value can't break the prediction.
         features = np.nan_to_num(features.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
         X.append(features)
         y.append(class_to_idx[label])
@@ -117,6 +135,7 @@ def prepare_tensors(data_list, expected_shape, class_to_idx):
 
 
 def run_benchmark():
+    """Asks which split to test, runs the model on it, prints the report and saves the confusion matrix."""
     print("==================================================")
     print("             SAIgn BENCHMARK UTILITY              ")
     print("==================================================")
@@ -163,6 +182,8 @@ def run_benchmark():
     model = load_model(MODEL_PATH, compile=False)  # inference only; avoids optimizer/loss deserialization issues
     input_shape = model.input_shape[0] if isinstance(model.input_shape, list) else model.input_shape
     output_shape = model.output_shape[0] if isinstance(model.output_shape, list) else model.output_shape
+    # The model itself says what input it expects: (frames per clip, numbers per frame). The 30/225
+    # fallbacks are only used if the model leaves a size unspecified.
     expected_input_shape = (input_shape[1] or 30, input_shape[2] or 225)
     model_num_classes = output_shape[-1]
 
@@ -172,9 +193,11 @@ def run_benchmark():
         print("[ERROR] No class labels found. Run your training script first.")
         return
 
+    # classes.json lists the signs in the model's output order: position 0 = first sign, and so on.
     class_to_idx = {name: idx for idx, name in enumerate(class_names)}
     class_indices = np.arange(len(class_names))
 
+    # classes.json and the model must come from the same training run, or every label would be shifted.
     if len(class_names) != model_num_classes:
         raise ValueError(
             f"Class count mismatch: model outputs {model_num_classes} classes, "
@@ -193,6 +216,7 @@ def run_benchmark():
         return
 
     print(f"Running predictions on {len(X_test)} samples...")
+    # For every clip the model outputs one probability per sign; the highest one is its guess (argmax).
     y_pred_probs = model.predict(X_test, verbose=0)
     y_pred = np.argmax(y_pred_probs, axis=1)
 
@@ -210,9 +234,11 @@ def run_benchmark():
     ))
 
     print("\nGenerating visual Confusion Matrix...")
+    # Count of (real sign, predicted sign) pairs; passing every class index keeps signs with 0 clips in the grid.
     cm = confusion_matrix(y_true, y_pred, labels=class_indices)
 
     num_classes = len(class_names)
+    # Bigger picture for more signs (between 10 and 32 inches); numbers in the cells only if they'd still be readable.
     fig_dim = max(10, min(32, int(num_classes * 0.45)))
     show_annotations = num_classes <= 30
 
@@ -238,6 +264,7 @@ def run_benchmark():
     print(f"Confusion matrix heat map saved successfully to: {cm_output_path}")
 
     try:
+        # Opening a window can fail on computers without a display; the picture is already saved either way.
         plt.show()
     except Exception as e:
         print(f"[WARN] Could not open interactive display window ({e}). Saved chart is at {cm_output_path}.")

@@ -1,3 +1,13 @@
+"""
+P4_ingest_msasl.py -- copies the MS-ASL metadata (MSASL_train/val/test.json) into the database.
+
+MS-ASL doesn't contain videos, only a list of YouTube links with the start/end time of each sign, who signs it,
+the sign's name and which split (train/val/test) the clip belongs to. This script reads the three JSON files and
+stores every entry in the video_clips table of saign_vision.db, where the other scripts can look clips up.
+
+Safe to re-run: entries already in the table are skipped, never duplicated.
+Run:  python P4_ingest_msasl.py   (then it prints how many clips are in each split)
+"""
 import json
 import os
 import sqlite3
@@ -7,6 +17,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(SCRIPT_DIR, 'saign_vision.db')
 
 # Define input split files
+# The three MS-ASL files and the split each one represents. They must sit next to this script.
 json_files = {
     'train': os.path.join(SCRIPT_DIR, 'MSASL_train.json'),
     'val': os.path.join(SCRIPT_DIR, 'MSASL_val.json'),
@@ -15,6 +26,7 @@ json_files = {
 
 
 def to_float(value):
+    """Converts a value to a decimal number, or None if it's missing or not a number (instead of crashing)."""
     if value is None:
         return None
     try:
@@ -24,6 +36,7 @@ def to_float(value):
 
 
 def to_int(value):
+    """Converts a value to a whole number, or None if it's missing or not a number (instead of crashing)."""
     if value is None:
         return None
     try:
@@ -34,6 +47,7 @@ def to_int(value):
 
 def normalize_box(raw_box):
     """Safely extracts 4 float bounding-box coordinates even if 'box' is null or malformed."""
+    # 'box' should be a list of 4 numbers; pad short lists with None so we always return exactly 4 values.
     if isinstance(raw_box, (list, tuple)):
         padded = [to_float(v) for v in raw_box[:4]] + [None] * max(0, 4 - len(raw_box))
         return padded[0], padded[1], padded[2], padded[3]
@@ -69,12 +83,16 @@ def ingest_data():
         ''')
 
         # Only run one-time cleanup migration if the unique index does not exist yet
+        # The unique index (created below) is what stops duplicate rows. If it doesn't exist yet, this is an
+        # older database that may already contain duplicates, so clean those up first -- otherwise creating it fails.
         has_unique_idx = cursor.execute("""
             SELECT 1 FROM sqlite_master
             WHERE type = 'index' AND name = 'idx_video_clips_unique'
         """).fetchone() is not None
 
         if not has_unique_idx:
+            # Remove duplicates: first trim stray spaces from URLs so identical links compare equal, then keep only
+            # the first copy (lowest id) of each clip, where a 'clip' = same sign + URL + start + end + split.
             cursor.execute('''
                 UPDATE video_clips
                 SET url = TRIM(url)
@@ -95,6 +113,8 @@ def ingest_data():
             ''')
 
         # COALESCE ensures NULL fields are still deduplicated properly in SQLite
+        # (COALESCE swaps empty values for a fixed placeholder: SQLite treats every NULL as different,
+        # so rows with missing fields would otherwise never count as duplicates.)
         cursor.execute('''
             CREATE UNIQUE INDEX IF NOT EXISTS idx_video_clips_unique
             ON video_clips (
@@ -106,6 +126,7 @@ def ingest_data():
             )
         ''')
 
+        # Read each JSON file; a missing or broken file is reported and skipped rather than stopping everything.
         for split_name, file_path in json_files.items():
             try:
                 with open(file_path, 'r', encoding='utf-8') as f:
@@ -126,6 +147,7 @@ def ingest_data():
                 if not isinstance(entry, dict):
                     continue
 
+                # Tidy the values: strip stray spaces from the URL and sign name ('clean_text' is preferred over 'text').
                 raw_url = entry.get('url')
                 clean_url = raw_url.strip() if isinstance(raw_url, str) else raw_url
 
@@ -133,6 +155,7 @@ def ingest_data():
                 clean_text = raw_text.strip() if isinstance(raw_text, str) else raw_text
 
                 b_ymin, b_xmin, b_ymax, b_xmax = normalize_box(entry.get('box'))
+                # One tuple per clip, in the same order as the columns in the INSERT statement below.
                 records_to_insert.append((
                     clean_text,
                     to_int(entry.get('label')),
@@ -148,6 +171,7 @@ def ingest_data():
                     b_ymin, b_xmin, b_ymax, b_xmax
                 ))
 
+            # total_changes counts every row SQLite has written; the difference before/after = rows actually added.
             changes_before = conn.total_changes
             cursor.executemany('''
                 INSERT OR IGNORE INTO video_clips (
@@ -157,6 +181,7 @@ def ingest_data():
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', records_to_insert)
             inserted_count = conn.total_changes - changes_before
+            # ('OR IGNORE' in the INSERT above silently skips clips already in the table, thanks to the unique index.)
 
             print(f"Processed {len(records_to_insert)} items for split: {split_name} (new rows inserted: {inserted_count})")
 
@@ -174,6 +199,7 @@ def print_split_percentages():
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     try:
         cursor = conn.cursor()
+        # Clips per split and their share of all clips (NULLIF avoids a divide-by-zero error when the table is empty).
         query = '''
             SELECT
                 split,
@@ -193,6 +219,7 @@ def print_split_percentages():
         conn.close()
 
 
+# Runs only when this file is started directly (not when another script imports it).
 if __name__ == '__main__':
     ingest_data()
     print_split_percentages()
