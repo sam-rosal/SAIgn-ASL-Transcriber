@@ -16,7 +16,7 @@ FEATURES_DIR = os.path.join(SCRIPT_DIR, 'extracted_features')
 EXPRESSION_SEED_VERSION = 3
 
 # v3: thresholds are CHANGES from YOUR OWN neutral face, which P4_run_system.py measures during the first second
-# or so of recognition (press N to re-measure it). Units: fractions of face size (outer-eye-corner distance,
+# or so of recognition (the Recalibrate button or R re-measures it). Units: fractions of face size (outer-eye-corner distance,
 # ~9 cm on an adult, so 0.03 is roughly 3 mm). The direction of each change is set in P4_run_system.py
 # (EXPRESSION_RULES). Absolute thresholds (v2) misfired on real faces -- a resting face could read "Confused".
 # Lower a value to make that label trigger more easily, raise it to make it harder. Re-running setup won't

@@ -30,6 +30,7 @@ DRAW_POSE = False               # also draw the body-pose skeleton (the notebook
 TRANSCRIPT_MAX = 40             # confirmed signs kept in memory for the on-screen sentence
 TRANSCRIPT_MAX_LINES = 2        # the sentence wraps onto up to this many lines; older words scroll off ("...")
 UNCERTAIN_TEXT = "Uncertain"     # label the engine uses when the model is below a sign's min_score (never shown)
+CARD_WIDTH_FRAC = 0.40          # Translation/Emotion cards: width as a fraction of the screen (left side)
 
 # --- Window sizing ---
 FIT_WINDOW_TO_SCREEN = True     # shrink the windows so they fit above the taskbar / below the menu bar
@@ -191,7 +192,7 @@ HAND_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8),
               (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
 
 HEADER_KEY_HINTS = {'full_btn': 'F', 'menu_btn': 'Esc'}
-SHORTCUTS_TEXT = "Keys: H help - F full screen - C clear transcript - N reset neutral face - Esc menu"
+SHORTCUTS_TEXT = "Keys: H help - F full screen - C clear text - R recalibrate face - Esc menu"
 CONFIDENCE_SCALE_LABELS = [("0-24%", "Low"), ("25-49%", "Fair"), ("50-74%", "Moderate"), ("75-100%", "High")]
 CONFIDENCE_FOOTNOTE = ("Higher confidence means the model favours its prediction more strongly; "
                        "it does not guarantee accuracy. Emotion labels are estimates based on facial cues.")
@@ -537,15 +538,16 @@ def show_main_menu(status_message=None, system_info=None):
 # ==============================================================================
 class LiveScreen:
     """
-    Full-bleed live view: mirrored camera feed, hand skeleton, logo (top-right), Transcript and Emotion
-    cards (centred along the bottom), Help button + confidence scale (bottom-right), Full screen / Menu
+    Full-bleed live view: mirrored camera feed, hand skeleton, logo (top-right), Translation and Emotion
+    cards (bottom-left, each with its own button: Clear text / Recalibrate), Help button + confidence scale (bottom-right), Full screen / Menu
     buttons. Drawn on a fixed UI_W x UI_H canvas; OpenCV scales the window, so the layout scales too.
 
     Confidence is shown as text colour (red 0% -> orange -> yellow -> green 100%, the Help scale): every
     transcribed word keeps the colour of the confidence it was recognised with, and each Emotion label is
     coloured by how strongly its facial measurement passed its threshold.
 
-    Controls: H = help, F = full screen, C = clear transcript, ESC = back to menu. Buttons are clickable.
+    Controls: H = help, F = full screen, C = clear text, R = recalibrate neutral face, ESC = back to menu.
+    Every button is also clickable.
     """
 
     def __init__(self, window_name):
@@ -555,6 +557,8 @@ class LiveScreen:
         self.mouse = (-1, -1)
         self._pending = set()
         self._back_requested = False   # 'Menu' click remembered until handle_key() reports it
+        self._recalibrate_requested = False  # 'Recalibrate' click / R key, collected by take_recalibrate_request()
+        self._card_buttons = {}        # action -> rect of the in-card buttons (rects move as the transcript grows)
         self._gradient_cache = None
         self.transcript = deque(maxlen=TRANSCRIPT_MAX)   # (word, confidence) pairs
         self._last_logged = None
@@ -595,19 +599,18 @@ class LiveScreen:
         help_w = 25 + 30 + 12 + text_size("Help", 0.85, 2)[0] + 25
         L['help_btn'] = (help_right - help_w, bottom - 58, help_right, bottom)
 
-        # Cards are centred in the window; they're kept narrow enough that the (mirror-image) space the Help
-        # button takes on the right is also left free on the left, so the two never touch.
-        side_reserve = help_w + int(W * 0.025) + 18
-        card_w = min(int(W * 0.68), W - 2 * side_reserve)
-        card_x = (W - card_w) // 2
-        L['emotion_card'] = (card_x, bottom - 80, card_x + card_w, bottom)
+        # Cards sit in a column on the LEFT so the middle of the picture (the signer) stays clear. Each card has a
+        # header row (icon, title, action button) with its text underneath.
+        card_x, card_w = int(W * 0.025), int(W * CARD_WIDTH_FRAC)
+        L['card_header_h'] = 44
+        L['card_pad'] = 20
+        L['emotion_card'] = (card_x, bottom - (L['card_header_h'] + 52), card_x + card_w, bottom)
 
-        # Transcript card: its bottom edge is fixed above the Emotion card; it grows upward as the sentence wraps.
-        L['transcript_bottom'] = L['emotion_card'][1] - 14
+        # Translation card: its bottom edge is fixed above the Emotion card; it grows upward as the sentence wraps.
+        L['transcript_bottom'] = L['emotion_card'][1] - 12
         L['transcript_x'] = (card_x, card_x + card_w)
-        card_value_x = card_x + 24 + 46 + 20 + 4 + 20 + 154 + 20      # where card text starts (after icon + title)
-        L['card_value_x'] = card_value_x
-        L['card_text_w'] = card_x + card_w - 24 - card_value_x
+        L['card_value_x'] = card_x + L['card_pad']
+        L['card_text_w'] = card_w - 2 * L['card_pad']
 
         pw, pad = 360, 18
         bar_y = pad + 54
@@ -644,6 +647,10 @@ class LiveScreen:
             self._pending.add('fullscreen')
         elif _inside(self.layout['menu_btn'], x, y):
             self._pending.add('menu')
+        else:
+            for action, rect in list(self._card_buttons.items()):
+                if _inside(rect, x, y):
+                    self._pending.add(action)
 
     def toggle_help(self):
         self.help_open = not self.help_open
@@ -669,6 +676,10 @@ class LiveScreen:
             self.toggle_fullscreen()
         if 'menu' in pending:
             self._back_requested = True
+        if 'clear' in pending:
+            self.clear_transcript()
+        if 'recalibrate' in pending:
+            self._recalibrate_requested = True
 
     def handle_key(self, key):
         """Processes a keypress plus any queued mouse clicks. Returns True to go back to the menu."""
@@ -682,7 +693,14 @@ class LiveScreen:
             self.toggle_fullscreen()
         elif key in (ord('c'), ord('C')):
             self.clear_transcript()
+        elif key in (ord('r'), ord('R')):
+            self._recalibrate_requested = True
         return back
+
+    def take_recalibrate_request(self):
+        """True once after the user clicked 'Recalibrate' or pressed R (the engine then re-measures the neutral face)."""
+        requested, self._recalibrate_requested = self._recalibrate_requested, False
+        return requested
 
     def clear_transcript(self):
         """Empties the transcript. A sign that is still being held is NOT re-added until it changes or hands leave."""
@@ -820,19 +838,39 @@ class LiveScreen:
                               fill=COLOR_WHITE, fill_alpha=0.16)
             put_text(canvas, hint, (chip_x1 + 5, (y1 + y2) // 2 + 4), 0.4, COLOR_WHITE, 1, FONT_SMALL)
 
-    def _draw_card_frame(self, canvas, rect, icon, title, rule_half=24, icon_dy=0):
-        """Shared glass-card chrome: translucent box, icon, yellow rule and title. Returns the vertical centre."""
+    def _draw_card_button(self, canvas, action, right_x, cy, label, hint, enabled=True):
+        """Small pill button inside a card header (label + key chip), right-aligned at right_x. Remembers its rect."""
+        label_w = text_size(label, 0.48, 1, FONT_SMALL)[0]
+        hint_w = text_size(hint, 0.4, 1, FONT_SMALL)[0] + 10
+        width = 12 + label_w + 8 + hint_w + 8
+        rect = (right_x - width, cy - 14, right_x, cy + 14)
+        self._card_buttons[action] = rect
+        hovered = enabled and _inside(rect, *self.mouse)
+        draw_rounded_rect(canvas, rect[:2], rect[2:], 9, fill=(30, 22, 17) if hovered else (22, 16, 12),
+                          fill_alpha=0.9, border=COLOR_YELLOW if hovered else COLOR_WHITE, border_px=1,
+                          border_alpha=1.0 if hovered else (0.38 if enabled else 0.15))
+        text_color = COLOR_WHITE if enabled else (110, 110, 110)
+        put_text(canvas, label, (rect[0] + 12, cy + 5), 0.48, text_color, 1, FONT_SMALL)
+        chip_x1 = rect[2] - 8 - hint_w
+        draw_rounded_rect(canvas, (chip_x1, cy - 9), (rect[2] - 8, cy + 9), 5, fill=COLOR_WHITE,
+                          fill_alpha=0.16 if enabled else 0.06)
+        put_text(canvas, hint, (chip_x1 + 5, cy + 4), 0.4, text_color, 1, FONT_SMALL)
+
+    def _draw_card_frame(self, canvas, rect, icon, title, action, button_label, button_hint, button_enabled=True):
+        """Glass card with a header row: icon, title and an action button. Returns the y where the body starts."""
         x1, y1, x2, y2 = rect
-        cy = (y1 + y2) // 2
+        L = self.layout
         draw_rounded_rect(canvas, (x1, y1), (x2, y2), 17, fill=COLOR_CARD_BG, fill_alpha=0.91,
                           border=COLOR_WHITE, border_px=2, border_alpha=0.35)
-        icon(canvas, x1 + 24 + 23, cy + icon_dy, COLOR_YELLOW)
-        rule_x = x1 + 24 + 46 + 20
-        cv2.rectangle(canvas, (rule_x, cy - rule_half), (rule_x + 3, cy + rule_half), COLOR_YELLOW, -1)
-        title_x = rule_x + 4 + 20
-        _, title_h = text_size(title, 0.75, 1)
-        put_text(canvas, title, (title_x, cy + title_h // 2), 0.75, COLOR_WHITE, 1)
-        return cy
+        hy = y1 + L['card_header_h'] // 2 + 2
+        icon(canvas, x1 + L['card_pad'] + 14, hy, COLOR_YELLOW)
+        title_x = x1 + L['card_pad'] + 14 + 24
+        _, title_h = text_size(title, 0.62, 1)
+        put_text(canvas, title, (title_x, hy + title_h // 2), 0.62, COLOR_WHITE, 1)
+        self._draw_card_button(canvas, action, x2 - 14, hy, button_label, button_hint, button_enabled)
+        line_y = y1 + L['card_header_h']
+        cv2.line(canvas, (x1 + L['card_pad'], line_y), (x2 - L['card_pad'], line_y), (70, 62, 55), 1, cv2.LINE_AA)
+        return line_y
 
     def _draw_info_cards(self, canvas, expression):
         self._draw_transcript_card(canvas)
@@ -855,22 +893,23 @@ class LiveScreen:
 
     def _draw_emotion_card(self, canvas, expression):
         rect = self.layout['emotion_card']
-        cy = self._draw_card_frame(canvas, rect, _icon_emotion, "Emotion:")
+        body_top = self._draw_card_frame(canvas, rect, _icon_emotion, "Emotion", 'recalibrate', "Recalibrate", "R")
         parts = self._emotion_parts(expression)
         x, max_w, thickness = self.layout['card_value_x'], self.layout['card_text_w'], 2
 
-        scale = 1.0
-        while sum(text_size(t, scale, thickness)[0] for t, _ in parts) > max_w and scale > 0.65:
+        scale = 0.9
+        while sum(text_size(t, scale, thickness)[0] for t, _ in parts) > max_w and scale > 0.55:
             scale -= 0.03
         if sum(text_size(t, scale, thickness)[0] for t, _ in parts) > max_w:
             text, color = parts[0]                                   # still too long: keep the first label, ellipsized
-            text, scale = fit_text(text, max_w, 1.0, thickness)
+            text, scale = fit_text(text, max_w, 0.9, thickness)
             parts = [(text, color)]
+        cy = (body_top + rect[3]) // 2
         base = cy + text_size("H", scale, thickness)[1] // 2
         for text, color in parts:
             x += put_text(canvas, text, (x, base), scale, color, thickness)
 
-    # ---------- Transcript card ----------
+    # ---------- Translation (transcript) card ----------
     def _layout_transcript(self, avail, scale, thickness=2):
         """
         Word-wraps the (word, confidence) transcript into at most TRANSCRIPT_MAX_LINES lines of width `avail`.
@@ -904,26 +943,26 @@ class LiveScreen:
 
     def _draw_transcript_card(self, canvas):
         L = self.layout
-        scale, thickness, line_h = 0.85, 2, 34
+        scale, thickness, line_h = 0.8, 2, 32
         x1, x2 = L['transcript_x']
         text_x, avail = L['card_value_x'], L['card_text_w']
 
         lines, trimmed = self._layout_transcript(avail, scale, thickness)
         n = max(1, len(lines))
-        card_h = 30 + line_h * n                                     # 64 px for one line, +34 per extra line
+        card_h = L['card_header_h'] + 18 + line_h * n                # header + one line, +32 px per extra line
         y2 = L['transcript_bottom']
         rect = (x1, y2 - card_h, x2, y2)
-        self._draw_card_frame(canvas, rect, _icon_transcript, "Translation:",
-                              rule_half=min(18 + 12 * (n - 1), 40), icon_dy=-2)
+        body_top = self._draw_card_frame(canvas, rect, _icon_transcript, "Translation", 'clear', "Clear text", "C",
+                                         button_enabled=bool(self.transcript))
 
         if not lines:
-            cy = rect[1] + card_h // 2
-            put_text(canvas, "Confirmed signs appear here", (text_x, cy + 7), 0.6, COLOR_SUBTLE, 1, FONT_SMALL)
+            put_text(canvas, "Confirmed signs appear here", (text_x, body_top + 9 + 22), 0.6, COLOR_SUBTLE, 1,
+                     FONT_SMALL)
             return
 
         space_w = text_size(" ", scale, thickness)[0]
         for i, line in enumerate(lines):
-            x, base = text_x, rect[1] + 15 + 25 + i * line_h
+            x, base = text_x, body_top + 9 + 24 + i * line_h
             if trimmed and i == 0:
                 x += put_text(canvas, "...", (x, base), scale, COLOR_SUBTLE, thickness) + space_w
             for text, conf, _ in line:

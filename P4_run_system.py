@@ -62,13 +62,13 @@ EXPRESSION_SMOOTHING = 0.3      # per-frame blend toward the new value (0..1); l
 
 # Neutral-face calibration. Faces (and laptop camera angles) differ too much for fixed thresholds -- a resting
 # face could read as "Confused". So the first EXPRESSION_CALIBRATION_FRAMES frames with a visible face are taken as
-# YOUR neutral face, and expressions are detected as changes from it. Press N during recognition to recalibrate.
+# YOUR neutral face, and expressions are detected as changes from it. The Emotion card's Recalibrate button (or R)
+# measures it again.
 EXPRESSION_CALIBRATION_FRAMES = 30
 EXPRESSION_BASELINE_DRIFT = 0.02   # while the face reads Neutral, the baseline slowly follows small posture changes
 EXPRESSION_ON_FRAMES = 4           # a label must hold this many frames before it shows (ignores blinks/jitter)
 EXPRESSION_OFF_FRAMES = 6          # ...and stays this many frames after it stops (no flicker)
 CALIBRATING_TEXT = "Calibrating - keep a neutral face"
-RECALIBRATE_KEYS = (ord('n'), ord('N'))
 
 # ==============================================================================
 # HELPER FUNCTIONS: DATABASE, LABELS & SIGNAL PROCESSING
@@ -547,9 +547,10 @@ def run_recognition_engine(model, trained_labels, gesture_cache, expression_thre
                                                  hands_visible=hands_visible))
 
                 key = cv2.waitKey(10) & 0xFF
-                if key in RECALIBRATE_KEYS and expression_tracker is not None:
-                    expression_tracker.recalibrate()   # N: measure your neutral face again
-                if ui.handle_key(key) or is_window_closed(window_name):
+                back_to_menu = ui.handle_key(key)
+                if ui.take_recalibrate_request() and expression_tracker is not None:
+                    expression_tracker.recalibrate()   # 'Recalibrate' button or R: measure your neutral face again
+                if back_to_menu or is_window_closed(window_name):
                     break
     finally:
         cap.release()
