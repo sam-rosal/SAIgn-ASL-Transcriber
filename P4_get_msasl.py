@@ -54,7 +54,7 @@ JSON_FILES = [
 
 # Signs that can't reach this many clips in total (on disk + still downloadable) are skipped entirely.
 MIN_VIDEOS_PER_CLASS = 15
-BATCH_SIZE_CLASSES = 20  # Process _ signs classes per execution run (up to developer discretion; smaller batches are safer for flaky networks or throttled YouTube access)
+BATCH_SIZE_CLASSES = 5  # Process _ signs classes per execution run (up to developer discretion; smaller batches are safer for flaky networks or throttled YouTube access)
 VALID_VIDEO_EXTS = ('.mp4', '.avi', '.mov', '.mkv')
 DOWNLOAD_TIMEOUT_SEC = 120
 

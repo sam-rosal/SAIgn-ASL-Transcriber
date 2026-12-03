@@ -1,0 +1,272 @@
+decision,sign,video_id,source,wlasl_split,youtube_id,start,end,url
+keep,who,63219,asl5200,test,A5dihMAjeTE,86.32,89.40,https://www.youtube.com/watch?v=A5dihMAjeTE
+keep,who,69534,aslbrick,train,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/who.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,who,68890,lillybauer,train,SQUHKsHMUiw,0.00,2.16,https://www.youtube.com/watch?v=SQUHKsHMUiw
+keep,who,68183,valencia-asl,train,Xx8ZjswBRLY,0.00,15.00,https://www.youtube.com/watch?v=Xx8ZjswBRLY
+keep,who,63239,aslu,train,pBnGrdxhxHQ,0.00,15.00,https://www.youtube.com/watch?v=pBnGrdxhxHQ
+keep,who,63240,aslu,train,_V31e361KV8,0.00,15.00,https://www.youtube.com/watch?v=_V31e361KV8
+keep,who,63241,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/w/who.swf
+keep,who,63242,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/who.mp4
+keep,who,63226,startasl,test,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/who.mp4
+keep,who,63227,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Who%202-P20hHY3qUEQ.mp4
+keep,who,63228,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Who-rehp_kwiS-I.mp4
+keep,who,63229,signschool,val,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Who-wmIY6Yo-vp8.mp4
+keep,who,63230,signschool,val,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Who-xchfz0eTaP8.mp4
+keep,who,63231,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468928348.68.mp4
+keep,who,66778,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WH/WHO-1430.mp4
+keep,who,63232,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1539176590.1089.mp4
+keep,who,63233,handspeak,test,,0.00,15.00,https://www.handspeak.com/word/w/who.mp4
+keep,who,63234,handspeak,val,,0.00,15.00,https://www.handspeak.com/word/w/who-old.mp4
+keep,who,66779,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WH/WHO-2236.mp4
+keep,who,66780,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/WH/WHO-2283.mp4
+keep,who,63225,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/51811.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,who,67066,asllex,train,gDkZ2Zn3Sjg,0.00,15.00,https://youtu.be/gDkZ2Zn3Sjg
+keep,who,63236,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/9/9019.mp4
+keep,who,63237,signingsavvy,val,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/9/9020.mp4
+excluded: duplicate of an MS-ASL train clip,who,63238,nabboud,train,dnDu1DxXWo4,0.00,15.00,https://www.youtube.com/watch?v=dnDu1DxXWo4
+keep,what,62944,asl5200,val,A5dihMAjeTE,69.88,71.20,https://www.youtube.com/watch?v=A5dihMAjeTE
+keep,what,69531,aslbrick,val,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/what.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,what,68330,lillybauer,train,AK26EQRsH7k,0.00,2.20,https://www.youtube.com/watch?v=AK26EQRsH7k
+keep,what,62967,signschool,test,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20What%202-xFO06HB3kFs.mp4
+keep,what,62968,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20What-tzER8F2xbB0.mp4
+excluded: duplicate of an MS-ASL train clip,what,62982,nabboud,train,M1gXuGSWqVI,0.00,15.00,https://www.youtube.com/watch?v=M1gXuGSWqVI
+keep,what,62970,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468927879.8532.mp4
+excluded: duplicate of an MS-ASL train clip,what,62984,aslu,train,sSdQWC7mUZc,0.00,15.00,https://www.youtube.com/watch?v=sSdQWC7mUZc
+keep,what,62971,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/w/what2.mp4
+keep,what,66769,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WH/WHAT-1425.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,what,67057,asllex,train,sbODkAcZ5Mw,0.00,15.00,https://youtu.be/sbODkAcZ5Mw
+keep,what,62986,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/w/what.swf
+keep,what,62973,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/w/what.mp4
+keep,what,62987,aslsearch,test,,0.00,15.00,http://www.aslsearch.com/signs/videos/what2.mp4
+keep,what,62964,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/51095.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,what,67058,asllex,train,XO9Lq5Gyuaw,0.00,15.00,https://youtu.be/XO9Lq5Gyuaw
+keep,what,62988,aslsearch,val,,0.00,15.00,http://www.aslsearch.com/signs/videos/what.mp4
+keep,what,62975,signingsavvy,test,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/23/23463.mp4
+keep,what,62965,startasl,val,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/what.mp4
+keep,what,62979,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/5/5985.mp4
+keep,what,62966,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20What-0SsXCKwjrpA.mp4
+keep,woman,63662,asl5200,test,A5dihMAjeTE,127.60,130.00,https://www.youtube.com/watch?v=A5dihMAjeTE
+excluded: duplicate of an MS-ASL train clip,woman,68187,valencia-asl,val,i47aN_PUDvk,0.00,15.00,https://www.youtube.com/watch?v=i47aN_PUDvk
+excluded: same YouTube video as an MS-ASL val/test clip,woman,68764,lillybauer,val,OgcjUatW9LA,0.00,2.16,https://www.youtube.com/watch?v=OgcjUatW9LA
+keep,woman,63679,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/woman.mp4
+keep,woman,63665,startasl,train,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/woman2.mp4
+keep,woman,63666,startasl,train,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/woman.mp4
+keep,woman,63667,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Female%2C%20Woman-UzzZAyAR-rU.mp4
+keep,woman,63668,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Woman-rKWxvDjIcvg.mp4
+keep,woman,63669,asldeafined,val,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468928952.8639.mp4
+keep,woman,63670,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/w/woman2.mp4
+keep,woman,63671,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/w/woman.mp4
+keep,woman,63672,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/6/6188.mp4
+keep,woman,63673,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/8/8401.mp4
+keep,woman,66798,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WO/WOMAN-1443.mp4
+keep,woman,66799,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WO/WOMAN-1446.mp4
+keep,woman,63664,spreadthesign,test,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/51081.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,woman,67078,asllex,train,2GhoeP8Gcyk,0.00,15.00,https://youtu.be/2GhoeP8Gcyk
+excluded: duplicate of an MS-ASL train clip,woman,63675,aslu,test,GobeSyJHyLk,0.00,15.00,https://www.youtube.com/watch?v=GobeSyJHyLk
+keep,woman,63676,aslu,train,-tJtocMNeI8,0.00,15.00,https://www.youtube.com/watch?v=-tJtocMNeI8
+keep,woman,63677,aslu,train,ToVkVdAa34Q,0.00,15.00,https://www.youtube.com/watch?v=ToVkVdAa34Q
+keep,woman,63678,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/w/woman.swf
+keep,family,20976,asl5200,test,lWaQxL25Aew,13.32,14.92,https://www.youtube.com/watch?v=lWaQxL25Aew
+keep,family,69316,aslbrick,val,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/family.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,family,69016,lillybauer,train,x3GJ5mFOpNA,0.00,2.08,https://www.youtube.com/watch?v=x3GJ5mFOpNA
+keep,family,20980,startasl,train,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/family.mp4
+keep,family,20981,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Family-jPtV6Y2sUO4.mp4
+keep,family,20982,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Family-JV4BqtKxwOY.mp4
+keep,family,20983,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1467858228.7191.mp4
+keep,family,20984,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/f/family-isl.mp4
+keep,family,20985,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/f/family.mp4
+keep,family,20986,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/14/14462.mp4
+keep,family,20987,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/6/6375.mp4
+keep,family,65677,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/FA/FAMILY-1379.mp4
+keep,family,20978,elementalasl,train,,0.00,15.00,https://elementalaslconcepts.weebly.com/uploads/2/4/4/5/24454483/family.mov
+excluded: same YouTube video as an MS-ASL val/test clip,family,67642,asllex,val,Yuif86dOrEY,0.00,15.00,https://youtu.be/Yuif86dOrEY
+excluded: duplicate of an MS-ASL train clip,family,20988,aslu,train,cEuA1gLPbIY,0.00,15.00,https://www.youtube.com/watch?v=cEuA1gLPbIY
+keep,family,20989,aslu,val,SxrxUgeTt00,0.00,15.00,https://www.youtube.com/watch?v=SxrxUgeTt00
+keep,family,20990,aslu,train,wtURQzK00eo,0.00,15.00,https://www.youtube.com/watch?v=wtURQzK00eo
+keep,family,20991,aslpro,test,,0.00,15.00,http://www.aslpro.com/main/f/family.swf
+keep,family,20992,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/family.mp4
+keep,family,20979,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/455625.mp4
+keep,man,34685,asl5200,test,IxO7unGawfk,11.88,13.60,https://www.youtube.com/watch?v=IxO7unGawfk
+keep,man,69395,aslbrick,val,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/man.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,man,68794,lillybauer,train,pi_BA9L-UNk,0.00,2.04,https://www.youtube.com/watch?v=pi_BA9L-UNk
+keep,man,34746,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/male.mp4
+keep,man,34733,startasl,train,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/man2.mp4
+keep,man,34734,startasl,train,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/man.mp4
+keep,man,34736,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Male%2C%20Man-k2HqojTY0ZE.mp4
+keep,man,34737,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Man-aifqg8ePLMI.mp4
+keep,man,34738,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1546574351.9937.mp4
+keep,man,34739,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/m/man2.mp4
+keep,man,34741,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/m/man.mp4
+keep,man,66098,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/MA/MAN-1627.mp4
+keep,man,66099,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/MA/MAN-2000.mp4
+keep,man,66097,aslsignbank,val,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/MA/MAN-503.mp4
+keep,man,34732,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/456667.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,man,67872,asllex,val,T2R4utmVagc,0.00,15.00,https://youtu.be/T2R4utmVagc
+keep,man,34742,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/7/7441.mp4
+excluded: duplicate of an MS-ASL train clip,man,34743,aslu,test,lyAWyqDxUqg,0.00,15.00,https://www.youtube.com/watch?v=lyAWyqDxUqg
+keep,man,34744,aslu,train,rTUmMfWQ2rw,0.00,15.00,https://www.youtube.com/watch?v=rTUmMfWQ2rw
+keep,man,34745,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/m/man.swf
+keep,friend,23567,asl5200,test,lWaQxL25Aew,123.28,125.68,https://www.youtube.com/watch?v=lWaQxL25Aew
+excluded: duplicate of an MS-ASL train clip,friend,68214,lillybauer,test,25OsRZMSydI,0.00,2.08,https://www.youtube.com/watch?v=25OsRZMSydI
+excluded: duplicate of an MS-ASL train clip,friend,70342,northtexas,train,bq-HmgjGzmw,118.40,122.40,https://www.youtube.com/watch?v=bq-HmgjGzmw
+excluded: same YouTube video as an MS-ASL val/test clip,friend,68952,lillybauer,train,uvhVws-LlfM,0.00,4.08,https://www.youtube.com/watch?v=uvhVws-LlfM
+keep,friend,23574,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/14/14372.mp4
+excluded: duplicate of an MS-ASL train clip,friend,23575,aslu,val,6a571i9uA3U,0.00,15.00,https://www.youtube.com/watch?v=6a571i9uA3U
+excluded: duplicate of an MS-ASL train clip,friend,23576,aslu,train,6RRmIyhkMx0,0.00,15.00,https://www.youtube.com/watch?v=6RRmIyhkMx0
+keep,friend,65782,aslsignbank,val,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/FR/FRIEND-462.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,friend,67691,asllex,train,VXN_PVcYgKc,0.00,15.00,https://youtu.be/VXN_PVcYgKc
+keep,friend,23577,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/f/friend.swf
+keep,friend,23578,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/friend.mp4
+keep,friend,23568,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/456372.mp4
+keep,friend,23569,startasl,val,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/friend.mp4
+keep,friend,23570,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Friend-kf4Rs2291OM.mp4
+keep,friend,23572,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468514220.311.mp4
+keep,friend,23573,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/f/friend.mp4
+keep,name,37575,asl5200,test,1_jXxjd0lKE,0.92,2.64,https://www.youtube.com/watch?v=1_jXxjd0lKE
+keep,name,69405,aslbrick,test,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/name.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,name,68480,lillybauer,train,GDAvnSKfZoU,0.00,1.28,https://www.youtube.com/watch?v=GDAvnSKfZoU
+excluded: duplicate of an MS-ASL train clip,name,68106,valencia-asl,train,_ObcZbitfJg,0.00,15.00,https://www.youtube.com/watch?v=_ObcZbitfJg
+keep,name,37587,aslu,train,GbeC9TFuSX4,0.00,15.00,https://www.youtube.com/watch?v=GbeC9TFuSX4
+excluded: duplicate of an MS-ASL train clip,name,37588,aslu,val,nMFZhDcynoY,0.00,15.00,https://www.youtube.com/watch?v=nMFZhDcynoY
+keep,name,37589,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/n/name.swf
+keep,name,37580,spreadthesign,val,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/48612.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,name,67922,asllex,train,yFYsa9KPUXc,0.00,15.00,https://youtu.be/yFYsa9KPUXc
+keep,name,37590,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/name.mp4
+keep,name,37581,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Name-DikA_15hmng.mp4
+keep,name,37582,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468717645.5170.mp4
+keep,name,37583,handspeak,val,,0.00,15.00,https://www.handspeak.com/word/n/name.mp4
+keep,name,37584,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/n/name-verb.mp4
+keep,name,37585,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/7/7751.mp4
+excluded: duplicate of an MS-ASL train clip,name,37586,scott,train,7ZeN8irshAc,0.00,15.00,https://www.youtube.com/watch?v=7ZeN8irshAc
+keep,you,64351,asl5200,test,BRO-oYGV224,9.64,11.64,https://www.youtube.com/watch?v=BRO-oYGV224
+keep,you,69547,aslbrick,test,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/you.mp4
+keep,you,64384,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/y/you.mp4
+keep,you,64385,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/24/24020.mp4
+excluded: duplicate of an MS-ASL train clip,you,64386,aslu,train,K9m1pAFMqyw,0.00,15.00,https://www.youtube.com/watch?v=K9m1pAFMqyw
+excluded: duplicate of an MS-ASL train clip,you,64387,scott,val,qC83X1nR5-I,0.00,15.00,https://www.youtube.com/watch?v=qC83X1nR5-I
+keep,you,64388,aslu,train,R6-Md4KCHPY,0.00,15.00,https://www.youtube.com/watch?v=R6-Md4KCHPY
+keep,you,64379,spreadthesign,val,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/51110.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,you,67015,asllex,train,u4ECcCgXTqs,0.00,15.00,https://youtu.be/u4ECcCgXTqs
+keep,you,64389,aslu,train,WQdU1hAJFoI,0.00,15.00,https://www.youtube.com/watch?v=WQdU1hAJFoI
+keep,you,64390,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/y/you.swf
+keep,you,64391,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/you.mp4
+keep,you,64380,startasl,val,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/you.mp4
+keep,you,64381,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20you%202-3TH0mPZ3gbE.mp4
+keep,you,64382,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468775202.6030.mp4
+keep,you,64383,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468775230.7358.mp4
+keep,please,43213,asl5200,val,zHd4YEFzpwE,117.96,120.36,https://www.youtube.com/watch?v=zHd4YEFzpwE
+keep,please,69434,aslbrick,train,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/please.mp4
+excluded: duplicate of an MS-ASL train clip,please,70220,northtexas,train,hjS0dQDgbjo,146.60,147.92,https://www.youtube.com/watch?v=hjS0dQDgbjo
+excluded: same YouTube video as an MS-ASL val/test clip,please,68670,lillybauer,val,LTVv46_N764,0.00,2.88,https://www.youtube.com/watch?v=LTVv46_N764
+keep,please,43225,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/p/please.swf
+keep,please,43226,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/please.mp4
+keep,please,43217,startasl,train,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/please.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,please,67083,asllex,train,RHeFBNVYii4,0.00,15.00,https://youtu.be/RHeFBNVYii4
+keep,please,43218,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Please-eyu0V3s1-XA.mp4
+keep,please,43219,asldeafined,test,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468754067.6864.mp4
+keep,please,43220,asldeafined,val,,0.00,15.00,https://media.asldeafined.com/vocabulary/1522767174.1064.mp4
+keep,please,43221,handspeak,test,,0.00,15.00,https://www.handspeak.com/word/p/please.mp4
+keep,please,43222,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/6/6966.mp4
+keep,please,43223,nabboud,train,QyqHzUY36cw,0.00,15.00,https://www.youtube.com/watch?v=QyqHzUY36cw
+keep,please,43224,aslu,train,rnb9FxPO7is,0.00,15.00,https://www.youtube.com/watch?v=rnb9FxPO7is
+keep,where,63079,asl5200,val,A5dihMAjeTE,75.20,77.60,https://www.youtube.com/watch?v=A5dihMAjeTE
+keep,where,68181,valencia-asl,train,1IJ6oVm6x-w,0.00,15.00,https://www.youtube.com/watch?v=1IJ6oVm6x-w
+excluded: same YouTube video as an MS-ASL val/test clip,where,68998,lillybauer,train,WlHOl9zIUpE,0.00,2.08,https://www.youtube.com/watch?v=WlHOl9zIUpE
+keep,where,63087,signingsavvy,val,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/14/14587.mp4
+keep,where,63088,aslu,train,p476xgjJAZE,0.00,15.00,https://www.youtube.com/watch?v=p476xgjJAZE
+excluded: duplicate inside WLASL,where,63089,aslu,train,p476xgjJAZE,0.00,15.00,https://www.youtube.com/watch?v=p476xgjJAZE
+keep,where,63090,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/w/where.swf
+keep,where,66774,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WH/WHERE-1427.mp4
+keep,where,63081,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/51067.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,where,67061,asllex,test,Mrb2M9RV_KM,0.00,15.00,https://youtu.be/Mrb2M9RV_KM
+keep,where,63091,aslsearch,val,,0.00,15.00,http://www.aslsearch.com/signs/videos/where.mp4
+keep,where,63082,startasl,test,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/where.mp4
+keep,where,63083,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20where-LSM0sp4VCz4.mp4
+keep,where,63084,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468928023.2600.mp4
+keep,where,63085,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/w/where2.mp4
+keep,sorry,53363,asl5200,train,XB3Q6IX6CBo,272.16,274.96,https://www.youtube.com/watch?v=XB3Q6IX6CBo
+excluded: duplicate of an MS-ASL train clip,sorry,70225,northtexas,train,4Nh1iFv2BMc,27.72,31.44,https://www.youtube.com/watch?v=4Nh1iFv2BMc
+keep,sorry,53371,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/6/6968.mp4
+keep,sorry,53372,aslu,val,jRHDjxWJma0,0.00,15.00,https://www.youtube.com/watch?v=jRHDjxWJma0
+keep,sorry,53373,aslu,train,KuqlCVeWGEI,0.00,15.00,https://www.youtube.com/watch?v=KuqlCVeWGEI
+keep,sorry,53374,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/s/sorry.swf
+keep,sorry,66536,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/SO/SORRY-566.mp4
+keep,sorry,53365,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/94029.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,sorry,67228,asllex,train,BL90-ejIQ9Y,0.00,15.00,https://youtu.be/BL90-ejIQ9Y
+keep,sorry,53375,aslsearch,test,,0.00,15.00,http://www.aslsearch.com/signs/videos/sorry.mp4
+keep,sorry,53366,startasl,val,,0.00,15.00,https://s3-us-west-1.amazonaws.com/files.startasl.com/asldictionary/sorry.mp4
+keep,sorry,53367,asldeafined,test,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468776763.7085.mp4
+keep,sorry,53368,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/s/sorry.mp4
+keep,sorry,53370,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/6/6967.mp4
+keep,thank_you,57653,asl5200,train,x6CehcknaH8,56.96,58.84,https://www.youtube.com/watch?v=x6CehcknaH8
+keep,thank_you,69502,aslbrick,train,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/thank%20you.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,thank_you,68796,lillybauer,train,pj0YH_l8TNM,0.00,1.56,https://www.youtube.com/watch?v=pj0YH_l8TNM
+excluded: duplicate of an MS-ASL train clip,thank_you,57663,scott,val,7XHOmZYiBew,0.00,15.00,https://www.youtube.com/watch?v=7XHOmZYiBew
+excluded: duplicate of an MS-ASL train clip,thank_you,57664,nabboud,train,lJXvGI7r_Fc,0.00,15.00,https://www.youtube.com/watch?v=lJXvGI7r_Fc
+keep,thank_you,66598,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/TH/THANK-YOU-1198.mp4
+keep,thank_you,57655,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20ThankYou-OGQTouYS3zM.mp4
+excluded: duplicate of an MS-ASL train clip,thank_you,57665,nabboud,train,sH87G_Bz_nA,0.00,15.00,https://www.youtube.com/watch?v=sH87G_Bz_nA
+excluded: duplicate of an MS-ASL train clip,thank_you,57666,nabboud,train,t8Hr0IHghrQ,0.00,15.00,https://www.youtube.com/watch?v=t8Hr0IHghrQ
+keep,thank_you,57667,aslsearch,test,,0.00,15.00,http://www.aslsearch.com/signs/videos/thank.mp4
+keep,thank_you,57656,asldeafined,val,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468944231.2757.mp4
+keep,thank_you,57657,asldeafined,test,,0.00,15.00,https://media.asldeafined.com/vocabulary/1522767348.9440.mp4
+keep,thank_you,57658,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/t/thank.mp4
+keep,thank_you,57659,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/14/14353.mp4
+keep,hello,27171,asl5200,val,SiBub8VD5wo,51.84,53.72,https://www.youtube.com/watch?v=SiBub8VD5wo
+excluded: duplicate of an MS-ASL train clip,hello,70017,northtexas,train,25ymRY7hbjs,193.64,196.92,https://www.youtube.com/watch?v=25ymRY7hbjs
+excluded: same YouTube video as an MS-ASL val/test clip,hello,68236,lillybauer,train,3qKcPONtNXQ,0.00,1.44,https://www.youtube.com/watch?v=3qKcPONtNXQ
+keep,hello,27180,aslu,train,DYjjcoTkNa0,0.00,15.00,https://www.youtube.com/watch?v=DYjjcoTkNa0
+excluded: same YouTube video as an MS-ASL val/test clip,hello,67755,asllex,train,oRsVMK7sxMQ,0.00,15.00,https://youtu.be/oRsVMK7sxMQ
+excluded: duplicate of an MS-ASL train clip,hello,27181,aslu,train,FVjpLa8GqeM,0.00,15.00,https://www.youtube.com/watch?v=FVjpLa8GqeM
+excluded: duplicate of an MS-ASL train clip,hello,27182,nabboud,train,WbkSmhKTltU,0.00,15.00,https://www.youtube.com/watch?v=WbkSmhKTltU
+keep,hello,27183,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/h/hello.swf
+keep,hello,27184,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/greet.mp4
+keep,hello,27172,signschool,test,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Hello-6kvCOzxP9_A.mp4
+keep,hello,27173,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468580623.2588.mp4
+keep,hello,27175,handspeak,test,,0.00,15.00,https://www.handspeak.com/word/h/hello.mp4
+keep,hello,27177,signingsavvy,val,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/6/6353.mp4
+keep,we,62583,asl5200,train,A5dihMAjeTE,40.52,42.40,https://www.youtube.com/watch?v=A5dihMAjeTE
+keep,we,69527,aslbrick,train,,0.00,15.00,http://aslbricks.org/New/ASL-Videos/we.mp4
+keep,we,66755,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WE/WE-1416.mp4
+keep,we,62774,spreadthesign,val,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/90208.mp4
+keep,we,62775,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20We-19JJXcGUvBo.mp4
+keep,we,62776,asldeafined,val,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468927382.4419.mp4
+keep,we,62777,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/w/we.mp4
+keep,we,62778,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/9/9274.mp4
+keep,we,62779,aslpro,test,,0.00,15.00,http://www.aslpro.com/main/w/we.swf
+keep,we,62780,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/we.mp4
+keep,welcome,62826,asl5200,train,A5dihMAjeTE,64.00,66.00,https://www.youtube.com/watch?v=A5dihMAjeTE
+keep,welcome,62836,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/w/welcome.swf
+keep,welcome,62837,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/welcome.mp4
+keep,welcome,66763,aslsignbank,val,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WE/WELCOME-1421.mp4
+keep,welcome,66764,aslsignbank,train,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/WE/WELCOME-1476.mp4
+keep,welcome,62829,signschool,val,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20Welcome-tQBaI8oi6tw.mp4
+keep,welcome,62832,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/w/welcome.mp4
+keep,welcome,62833,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/22/22607.mp4
+excluded: duplicate of an MS-ASL train clip,welcome,62834,aslu,test,-7VlWldG6F8,0.00,15.00,https://www.youtube.com/watch?v=-7VlWldG6F8
+excluded: duplicate of an MS-ASL train clip,welcome,62835,aslu,train,lH25amcBwGk,0.00,15.00,https://www.youtube.com/watch?v=lH25amcBwGk
+keep,me,35267,asl5200,train,IxO7unGawfk,28.56,30.16,https://www.youtube.com/watch?v=IxO7unGawfk
+keep,me,35544,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/48587.mp4
+excluded: same YouTube video as an MS-ASL val/test clip,me,67879,asllex,train,hHuFWWNKtDo,0.00,15.00,https://youtu.be/hHuFWWNKtDo
+keep,me,35545,signschool,train,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20me%202-Y668nIcpIJM.mp4
+keep,me,35546,asldeafined,val,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468714358.3817.mp4
+keep,me,35547,handspeak,val,,0.00,15.00,https://www.handspeak.com/word/m/me.mp4
+keep,me,35548,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/7/7157.mp4
+keep,me,35549,aslu,test,l34VkXFxP5U,0.00,15.00,https://www.youtube.com/watch?v=l34VkXFxP5U
+keep,me,35550,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/m/me.swf
+keep,they,57873,asl5200,train,x6CehcknaH8,83.84,85.84,https://www.youtube.com/watch?v=x6CehcknaH8
+keep,they,57882,aslpro,train,,0.00,15.00,http://www.aslpro.com/main/t/they.swf
+keep,they,57883,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/they.mp4
+keep,they,57874,spreadthesign,train,,0.00,15.00,https://media.spreadthesign.com/video/mp4/13/90022.mp4
+keep,they,57875,signschool,val,,0.00,15.00,https://signstock.blob.core.windows.net/signschool/videos/db_uploads/SignSchool%20They-JhPsUxraZ6o.mp4
+keep,they,57876,asldeafined,val,,0.00,15.00,https://media.asldeafined.com/vocabulary/1468944375.6831.mp4
+keep,they,57877,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/t/they.mp4
+keep,they,57880,signingsavvy,test,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/7/7359.mp4
+excluded: duplicate of an MS-ASL train clip,they,57881,aslu,train,13kQeMdVEqg,0.00,15.00,https://www.youtube.com/watch?v=13kQeMdVEqg
+keep,i,28557,asl5200,test,K1YuKDdDp_k,0.00,0.92,https://www.youtube.com/watch?v=K1YuKDdDp_k
+keep,i,66047,aslsignbank,val,,0.00,15.00,https://aslsignbank.haskins.yale.edu/dictionary/protected_media/glossvideo/ASL/LE/LETTER-I-495.mp4
+keep,i,28789,asldeafined,train,,0.00,15.00,https://media.asldeafined.com/vocabulary/1528811446.7425.mp4
+keep,i,28790,handspeak,train,,0.00,15.00,https://www.handspeak.com/word/i/i-abc.mp4
+keep,i,28791,signingsavvy,train,,0.00,15.00,https://www.signingsavvy.com/signs/mp4/10/10008.mp4
+keep,i,28793,aslpro,train,,0.00,15.00,http://www.aslpro.com//main/i/i.swf
+keep,i,28794,aslsearch,train,,0.00,15.00,http://www.aslsearch.com/signs/videos/i2.mp4
