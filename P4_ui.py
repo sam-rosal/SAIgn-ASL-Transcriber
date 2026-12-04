@@ -36,7 +36,11 @@ MENU_ART_PATH = os.path.join(SCRIPT_DIR, 'saign_menu.png')  # main-menu artwork 
 UI_W, UI_H = 1280, 720          # logical size of the live screen; the OpenCV window scales it
 WAITING_TEXT = "Waiting for signs"
 MIRROR_VIEW = True              # show the camera like a mirror (the model still sees the unmirrored frame)
-START_FULLSCREEN = False        # open the live screen full screen (F toggles it either way)
+START_FULLSCREEN = False        # open the app full screen (F or the full-screen button toggles it either way)
+
+# Full screen is remembered across the menu and the live screen, so going back with ESC (or the Menu button)
+# keeps it. Only F or a full-screen button switches it on/off; ESC keeps its own job (menu / exit).
+_FULLSCREEN = {'on': START_FULLSCREEN}
 DRAW_POSE = False               # also draw the body-pose skeleton (the notebook UI shows hands only)
 TRANSCRIPT_MAX = 40             # confirmed signs kept in memory for the on-screen sentence
 TRANSCRIPT_MAX_LINES = 2        # the sentence wraps onto up to this many lines; older words scroll off ("...")
@@ -75,6 +79,18 @@ def get_confidence_color(score):
     score = max(0.0, min(1.0, float(score)))
     xs = [s for s, _ in CONFIDENCE_SCALE_STOPS]
     return tuple(int(round(np.interp(score, xs, [c[i] for _, c in CONFIDENCE_SCALE_STOPS]))) for i in range(3))
+
+
+def set_window_fullscreen(window_name, on):
+    """Puts a window into (or out of) full screen and remembers the choice for the next window. Returns success."""
+    try:
+        cv2.setWindowProperty(window_name, cv2.WND_PROP_FULLSCREEN,
+                              cv2.WINDOW_FULLSCREEN if on else cv2.WINDOW_NORMAL)
+    except cv2.error:
+        _FULLSCREEN['on'] = False
+        return False
+    _FULLSCREEN['on'] = bool(on)
+    return True
 
 
 def is_window_closed(window_name):
@@ -196,7 +212,7 @@ def place_window(window_name, base_w, base_h):
 # (OpenCV port of the SAIgn notebook's browser UI: same layout, colours and copy)
 # ==============================================================================
 # All colours are BGR tuples. The hex value of the original CSS colour is noted.
-COLOR_YELLOW = (52, 203, 255)        # #ffcb34  SAIgn brand yellow / borders
+COLOR_YELLOW = (52, 203, 255)        # #ffcb34  brand yellow / borders
 COLOR_LIVE = (54, 250, 67)           # #43fa36  LIVE dot
 COLOR_OFFLINE = (160, 145, 139)      # #8b91a0  OFFLINE dot
 COLOR_CARD_BG = (15, 10, 8)          # #080a0f  overlay cards
@@ -237,6 +253,7 @@ def _pct_rect(left, top, width, height):
 
 MENU_START_RECT = _pct_rect(7.05, 62.78, 35.9, 9.9)
 MENU_EXIT_RECT = _pct_rect(7.05, 75.14, 14.2, 5.6)
+MENU_FULLSCREEN_RECT = (1026, 40, 1070, 84)   # small icon button, top-right corner of the menu
 
 
 def _ascii(text):
@@ -556,6 +573,14 @@ def _render_menu_frame(art, custom_art, t, mouse=(-1, -1), pressed=None, status_
             draw_rounded_rect(frame, rect[:2], rect[2:], 12, fill=(0, 0, 0) if held else COLOR_WHITE,
                               fill_alpha=0.20 if held else 0.09, border=COLOR_WHITE, border_px=2, border_alpha=0.22)
 
+    # Full-screen button (top right). Drawn live so it also appears on the custom artwork.
+    fx1, fy1, fx2, fy2 = MENU_FULLSCREEN_RECT
+    hovered = _inside(MENU_FULLSCREEN_RECT, *mouse)
+    draw_rounded_rect(frame, (fx1, fy1), (fx2, fy2), 10, fill=COLOR_WHITE,
+                      fill_alpha=0.20 if hovered else 0.08, border=COLOR_WHITE, border_px=1,
+                      border_alpha=0.45 if hovered else 0.22)
+    _icon_fullscreen(frame, (fx1 + fx2) // 2, (fy1 + fy2) // 2, COLOR_WHITE, s=9)
+
     if status_message:
         # Error banner across the top: at most two lines, shortened with '...' if needed.
         lines = wrap_text(status_message, 540, 0.52, 1, FONT_SMALL)
@@ -576,7 +601,7 @@ def _render_menu_frame(art, custom_art, t, mouse=(-1, -1), pressed=None, status_
 def show_main_menu(status_message=None, system_info=None):
     """
     Main menu. Start: click the button or press ENTER / SPACE. Exit: click Exit, press ESC, or close
-    the window. Returns 'START' or 'QUIT'.
+    the window. Full screen: the button in the top-right corner or F (press again to leave). Returns 'START' or 'QUIT'.
 
     status_message : e.g. a camera error, shown as a banner along the top.
     system_info    : {'signs': int, 'expressions': bool, 'mismatch': bool} shown as footer status chips.
@@ -588,7 +613,9 @@ def show_main_menu(status_message=None, system_info=None):
     # A dictionary so the mouse function below can change it (it runs inside OpenCV, outside this loop).
 
     def zone_at(x, y):
-        """Name of the menu button at (x, y) ('START' / 'QUIT'), or None."""
+        """Name of the menu button at (x, y) ('START' / 'QUIT' / 'FULLSCREEN'), or None."""
+        if _inside(MENU_FULLSCREEN_RECT, x, y):
+            return 'FULLSCREEN'
         return next((name for name, rect in MENU_ZONES.items() if _inside(rect, x, y)), None)
 
     def on_mouse(event, x, y, flags, param):
@@ -608,13 +635,22 @@ def show_main_menu(status_message=None, system_info=None):
     cv2.setMouseCallback(window_name, on_mouse)
 
     action, t0 = None, time.time()
+    first_frame = True
     # Redraw the menu about 33 times a second until a choice is made. 27 = Esc, 13 = Enter, 32 = Space.
     while action is None:
         cv2.imshow(window_name, _render_menu_frame(art, custom_art, time.time() - t0, state['mouse'],
                                                    state['down'], status_message))
         key = cv2.waitKey(30) & 0xFF
+        if first_frame:
+            # Re-apply full screen if it was on (after the window has been shown once, which macOS needs).
+            first_frame = False
+            if _FULLSCREEN['on']:
+                set_window_fullscreen(window_name, True)
 
-        if key == 27 or is_window_closed(window_name):
+        if state['click'] == 'FULLSCREEN' or key in (ord('f'), ord('F')):
+            state['click'] = None
+            set_window_fullscreen(window_name, not _FULLSCREEN['on'])
+        elif key == 27 or is_window_closed(window_name):
             action = 'QUIT'
         elif key in (13, 32):
             action = 'START'
@@ -670,7 +706,7 @@ class LiveScreen:
         cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
         place_window(window_name, UI_W, UI_H)
         cv2.setMouseCallback(window_name, self._on_mouse)
-        if START_FULLSCREEN:
+        if _FULLSCREEN['on']:      # full screen was on in the menu (or START_FULLSCREEN): keep it
             self._pending.add('fullscreen')
 
     # ---------- layout ----------
@@ -815,10 +851,7 @@ class LiveScreen:
     def toggle_fullscreen(self):
         """Switches the window between full screen and normal."""
         self.fullscreen = not self.fullscreen
-        try:
-            cv2.setWindowProperty(self.window_name, cv2.WND_PROP_FULLSCREEN,
-                                  cv2.WINDOW_FULLSCREEN if self.fullscreen else cv2.WINDOW_NORMAL)
-        except cv2.error:
+        if not set_window_fullscreen(self.window_name, self.fullscreen):
             self.fullscreen = False
 
     def _apply_pending(self):
