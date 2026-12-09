@@ -61,6 +61,8 @@ FIT_WINDOW_TO_SCREEN = True     # shrink the windows so they fit above the taskb
 MAX_WINDOW_SCALE = 1.0          # never open larger than the logical size (raise it to enlarge on big monitors)
 FALLBACK_CHROME_PX = (16, 60)   # (width, height) of window borders + title bar when it can't be measured
 FALLBACK_PANEL_PX = 80          # screen height assumed lost to taskbar/dock when the work area is unknown
+MACOS_FULLSCREEN_TOP_PX = 30    # macOS full screen keeps a black strip this tall at the top (points); the picture
+                                # is shaped to fit the area below it so it fills the screen edge to edge
 
 
 # Red -> orange -> yellow -> green, identical to the gradient in the Help popover (BGR).
@@ -81,8 +83,11 @@ def get_confidence_color(score):
     return tuple(int(round(np.interp(score, xs, [c[i] for _, c in CONFIDENCE_SCALE_STOPS]))) for i in range(3))
 
 
-def set_window_fullscreen(window_name, on):
-    """Puts a window into (or out of) full screen and remembers the choice for the next window. Returns success."""
+def set_window_fullscreen(window_name, on, background=(24, 13, 8)):
+    """
+    Puts a window into (or out of) full screen and remembers the choice for the next window. Returns success.
+    background (BGR) colours any strip the picture doesn't cover (on macOS that strip was light grey).
+    """
     try:
         cv2.setWindowProperty(window_name, cv2.WND_PROP_FULLSCREEN,
                               cv2.WINDOW_FULLSCREEN if on else cv2.WINDOW_NORMAL)
@@ -90,7 +95,103 @@ def set_window_fullscreen(window_name, on):
         _FULLSCREEN['on'] = False
         return False
     _FULLSCREEN['on'] = bool(on)
+    # Full screen: let the picture fill the whole screen (it is padded to the screen's shape by
+    # pad_for_fullscreen, so nothing is visibly stretched). Otherwise OpenCV letterboxes it and the
+    # leftover strips show the window's own background -- the white bar seen on macOS.
+    try:
+        cv2.setWindowProperty(window_name, cv2.WND_PROP_ASPECT_RATIO,
+                              cv2.WINDOW_FREERATIO if on else cv2.WINDOW_KEEPRATIO)
+    except cv2.error:
+        pass
+    _set_macos_window_background(background)
     return True
+
+
+def _set_macos_window_background(bgr):
+    """
+    macOS only: OpenCV leaves any part of a full-screen window that the picture doesn't cover in the window's
+    default background, a light grey -- the 'white bar'. This paints that background dark instead (BGR colour)
+    by calling AppKit directly. Does nothing on other systems or if anything goes wrong.
+    """
+    if sys.platform != 'darwin':
+        return
+    try:
+        import ctypes
+        import ctypes.util
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library('objc') or '/usr/lib/libobjc.A.dylib')
+        ctypes.cdll.LoadLibrary('/System/Library/Frameworks/AppKit.framework/AppKit')
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send_addr = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+
+        def msg(obj, selector, restype=ctypes.c_void_p, argtypes=(), *args):
+            """Sends one Objective-C message with an exact function signature (required on Apple Silicon)."""
+            fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(send_addr)
+            return fn(obj, objc.sel_registerName(selector), *args)
+
+        b, g, r = (c / 255.0 for c in bgr)
+        color = msg(objc.objc_getClass(b'NSColor'), b'colorWithSRGBRed:green:blue:alpha:', ctypes.c_void_p,
+                    (ctypes.c_double,) * 4, r, g, b, 1.0)
+        app = msg(objc.objc_getClass(b'NSApplication'), b'sharedApplication')
+        windows = msg(app, b'windows') if app else None
+        count = msg(windows, b'count', ctypes.c_ulong) if windows else 0
+        for i in range(int(count or 0)):
+            window = msg(windows, b'objectAtIndex:', ctypes.c_void_p, (ctypes.c_ulong,), i)
+            if window and color:
+                msg(window, b'setBackgroundColor:', None, (ctypes.c_void_p,), color)
+    except Exception:
+        pass
+
+
+_SCREEN_SIZE = {}
+
+
+def _screen_size():
+    """(width, height) of the area a full-screen window gets, or None if it can't be measured. Measured once."""
+    if 'size' not in _SCREEN_SIZE:
+        size = None
+        try:
+            if sys.platform.startswith('win'):
+                import ctypes
+                user32 = ctypes.windll.user32
+                size = (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))   # SM_CXSCREEN, SM_CYSCREEN
+            else:
+                area = _usable_screen_area()      # macOS: CoreGraphics; full height = menu bar + usable area + the Dock allowance it subtracted
+                if area:
+                    size = (area[2], area[1] + area[3] + FALLBACK_PANEL_PX)
+                    if sys.platform == 'darwin' and size[1] > MACOS_FULLSCREEN_TOP_PX:
+                        size = (size[0], size[1] - MACOS_FULLSCREEN_TOP_PX)
+        except Exception:
+            size = None
+        _SCREEN_SIZE['size'] = size if size and size[0] > 0 and size[1] > 0 else None
+    return _SCREEN_SIZE['size']
+
+
+def pad_for_fullscreen(img, color=(24, 13, 8)):
+    """
+    In full screen, adds dark borders so the picture has exactly the screen's shape and fills it edge to edge
+    (no white letterbox bars). Returns (image, (x_offset, y_offset)); the offsets let mouse clicks be mapped
+    back onto the original picture. Outside full screen the image is returned unchanged.
+    """
+    size = _screen_size() if _FULLSCREEN['on'] else None
+    if not size:
+        return img, (0, 0)
+    h, w = img.shape[:2]
+    screen_aspect = size[0] / size[1]
+    if abs(w / h - screen_aspect) < 0.005:
+        return img, (0, 0)
+    if w / h < screen_aspect:                       # screen is wider: add borders left and right
+        new_w = int(round(h * screen_aspect))
+        ox, oy, new_h = (new_w - w) // 2, 0, h
+    else:                                           # screen is taller: add borders top and bottom
+        new_h = int(round(w / screen_aspect))
+        ox, oy, new_w = 0, (new_h - h) // 2, w
+    out = np.empty((new_h, new_w, 3), np.uint8)
+    out[:] = color
+    out[oy:oy + h, ox:ox + w] = img
+    return out, (ox, oy)
 
 
 def is_window_closed(window_name):
@@ -609,7 +710,7 @@ def show_main_menu(status_message=None, system_info=None):
     window_name = 'SAIgn - Main Menu'
     art, custom_art = _load_menu_art()
     _paint_menu_footer(art, system_info or {})
-    state = {'mouse': (-1, -1), 'down': None, 'click': None}
+    state = {'mouse': (-1, -1), 'down': None, 'click': None, 'offset': (0, 0)}
     # A dictionary so the mouse function below can change it (it runs inside OpenCV, outside this loop).
 
     def zone_at(x, y):
@@ -620,6 +721,7 @@ def show_main_menu(status_message=None, system_info=None):
 
     def on_mouse(event, x, y, flags, param):
         """Called by OpenCV on every mouse move/click in the menu window; only records what happened."""
+        x, y = x - state['offset'][0], y - state['offset'][1]    # undo the full-screen padding
         state['mouse'] = (x, y)
         if event == cv2.EVENT_LBUTTONDOWN:
             state['down'] = zone_at(x, y)
@@ -638,14 +740,17 @@ def show_main_menu(status_message=None, system_info=None):
     first_frame = True
     # Redraw the menu about 33 times a second until a choice is made. 27 = Esc, 13 = Enter, 32 = Space.
     while action is None:
-        cv2.imshow(window_name, _render_menu_frame(art, custom_art, time.time() - t0, state['mouse'],
-                                                   state['down'], status_message))
+        frame = _render_menu_frame(art, custom_art, time.time() - t0, state['mouse'], state['down'], status_message)
+        frame, state['offset'] = pad_for_fullscreen(frame)
+        cv2.imshow(window_name, frame)
         key = cv2.waitKey(30) & 0xFF
         if first_frame:
             # Re-apply full screen if it was on (after the window has been shown once, which macOS needs).
             first_frame = False
             if _FULLSCREEN['on']:
                 set_window_fullscreen(window_name, True)
+            else:
+                _set_macos_window_background(COLOR_NAVY)
 
         if state['click'] == 'FULLSCREEN' or key in (ord('f'), ord('F')):
             state['click'] = None
@@ -690,6 +795,7 @@ class LiveScreen:
         self._fps = None
         self.fullscreen = False
         self.mouse = (-1, -1)
+        self._offset = (0, 0)          # full-screen padding added around the picture (see pad_for_fullscreen)
         # clicks waiting to be acted on (the mouse callback only queues them)
         self._pending = set()
         self._back_requested = False   # 'Menu' click remembered until handle_key() reports it
@@ -795,6 +901,7 @@ class LiveScreen:
         QUEUES the action; render()/handle_key() carry it out. Open Settings rows are checked first because they
         sit on top of everything else.
         """
+        x, y = x - self._offset[0], y - self._offset[1]    # undo the full-screen padding
         self.mouse = (x, y)
         if event != cv2.EVENT_LBUTTONUP:
             return
@@ -851,7 +958,7 @@ class LiveScreen:
     def toggle_fullscreen(self):
         """Switches the window between full screen and normal."""
         self.fullscreen = not self.fullscreen
-        if not set_window_fullscreen(self.window_name, self.fullscreen):
+        if not set_window_fullscreen(self.window_name, self.fullscreen, background=(0, 0, 0)):
             self.fullscreen = False
 
     def _apply_pending(self):
@@ -955,6 +1062,7 @@ class LiveScreen:
             self._draw_hand_hint(canvas)
         # yellow border around the whole screen
         cv2.rectangle(canvas, (0, 0), (UI_W - 1, UI_H - 1), COLOR_YELLOW, 10, cv2.LINE_AA)
+        canvas, self._offset = pad_for_fullscreen(canvas, color=(0, 0, 0))
         return canvas
 
     @staticmethod
